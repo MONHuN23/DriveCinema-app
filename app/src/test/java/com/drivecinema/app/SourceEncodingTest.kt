@@ -33,11 +33,11 @@ class SourceEncodingTest {
 
     /**
      * TV Home's own non-ASCII text, read as UTF-8. The "See all A–Z →" link became the Films and Series tabs (UI task
-     * ui/tv-browse-naming); the spotlight's " · " separator is the TV Home text with a non-ASCII character now.
+     * ui/tv-browse-naming); the " · " in a card's facts is the TV Home text with a non-ASCII character now.
      */
     @Test
-    fun theTvSpotlightSeparatorIsAMiddleDot() {
-        val spotlight = File("src/main/java/com/drivecinema/app/ui/tv/home/TvSpotlight.kt").readText(Charsets.UTF_8)
-        assertTrue(spotlight.contains("joinToString(\" · \")"))
+    fun theTvHomeSeparatorIsAMiddleDot() {
+        val cards = File("../shared/src/main/kotlin/com/drivecinema/app/core/browse/TitleCard.kt").readText(Charsets.UTF_8)
+        assertTrue(cards.contains("joinToString(\" · \")"))
     }
 }

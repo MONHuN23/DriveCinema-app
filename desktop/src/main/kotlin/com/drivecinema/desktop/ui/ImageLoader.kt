@@ -7,7 +7,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -22,6 +24,8 @@ import java.security.MessageDigest
 object TmdbImages {
     fun poster(path: String?): String? = path?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w342$it" }
     fun backdrop(path: String?): String? = path?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w780$it" }
+    /** For a picture across the whole window. */
+    fun wideBackdrop(path: String?): String? = path?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w1280$it" }
 }
 
 /**
@@ -83,7 +87,9 @@ fun RemoteImage(
     url: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
+    placeholder: Color = DesktopColors.SurfaceRaised
 ) {
     val loader = LocalImageLoader.current
     val bitmap by produceState<ImageBitmap?>(null, url, loader) {
@@ -91,8 +97,8 @@ fun RemoteImage(
     }
     val image = bitmap
     if (image != null) {
-        Image(image, contentDescription, modifier, contentScale = contentScale)
+        Image(image, contentDescription, modifier, alignment = alignment, contentScale = contentScale)
     } else {
-        Box(modifier.background(DesktopColors.SurfaceRaised))
+        Box(modifier.background(placeholder))
     }
 }

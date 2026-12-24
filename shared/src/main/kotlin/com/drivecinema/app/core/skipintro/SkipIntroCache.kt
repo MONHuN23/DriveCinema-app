@@ -33,7 +33,11 @@ class SkipIntroCache(
         private const val SHOWS = "shows"
         private const val PAUSES = "pauses"
         private const val AT = "at"
-        private const val KIND = "kind"
+
+        /** The names of an outcome's fields in an episode's entry. The intro's are the ones v1.3.0 wrote. */
+        private class Fields(val kind: String, val start: String, val end: String, val source: String)
+        private val INTRO = Fields("kind", "start", "end", "source")
+        private val OUTRO = Fields("outroKind", "outroStart", "outroEnd", "outroSource")
 
         /** The cache key of one copy: the same episode with another length is another entry. */
         fun episodeKey(imdbId: String, season: Int, episode: Int, lengthSeconds: Long) =
@@ -43,13 +47,19 @@ class SkipIntroCache(
     private var root: JSONObject? = null
 
     @Synchronized
-    fun outcome(key: String): SkipIntroOutcome? {
+    fun outcome(key: String): SkipIntroOutcome? = outcome(key, INTRO)
+
+    /** Null also when only the intro was stored: by v1.3.0, or for an episode that had no next one. */
+    @Synchronized
+    fun outroOutcome(key: String): SkipIntroOutcome? = outcome(key, OUTRO)
+
+    private fun outcome(key: String, fields: Fields): SkipIntroOutcome? {
         val entry = section(EPISODES).optJSONObject(key) ?: return null
         val at = entry.optLong(AT, 0L)
-        return when (entry.optString(KIND)) {
+        return when (entry.optString(fields.kind)) {
             "found" -> {
-                val times = IntroTimes(entry.optLong("start", -1L), entry.optLong("end", -1L))
-                val source = if (entry.optString("source") == "introdb") IntroSource.INTRODB else IntroSource.SKIPDB
+                val times = IntroTimes(entry.optLong(fields.start, -1L), entry.optLong(fields.end, -1L))
+                val source = if (entry.optString(fields.source) == "introdb") IntroSource.INTRODB else IntroSource.SKIPDB
                 SkipIntroOutcome.Found(times, source).takeIf { fresh(at, FOUND_TTL_MS) && times.startMs >= 0 }
             }
             "none" -> SkipIntroOutcome.ConfirmedNone.takeIf { fresh(at, NONE_TTL_MS) }
@@ -59,18 +69,23 @@ class SkipIntroCache(
     }
 
     @Synchronized
-    fun putOutcome(key: String, outcome: SkipIntroOutcome) {
+    fun putOutcome(key: String, intro: SkipIntroOutcome, outro: SkipIntroOutcome? = null) {
         val entry = JSONObject().put(AT, now())
-        when (outcome) {
-            is SkipIntroOutcome.Found -> entry.put(KIND, "found")
-                .put("start", outcome.times.startMs)
-                .put("end", outcome.times.endMs)
-                .put("source", if (outcome.source == IntroSource.INTRODB) "introdb" else "skipdb")
-            SkipIntroOutcome.ConfirmedNone -> entry.put(KIND, "none")
-            SkipIntroOutcome.Unknown -> entry.put(KIND, "unknown")
-        }
+        entry.putOutcome(intro, INTRO)
+        if (outro != null) entry.putOutcome(outro, OUTRO)
         section(EPISODES).put(key, entry)
         save()
+    }
+
+    private fun JSONObject.putOutcome(outcome: SkipIntroOutcome, fields: Fields) {
+        when (outcome) {
+            is SkipIntroOutcome.Found -> put(fields.kind, "found")
+                .put(fields.start, outcome.times.startMs)
+                .put(fields.end, outcome.times.endMs)
+                .put(fields.source, if (outcome.source == IntroSource.INTRODB) "introdb" else "skipdb")
+            SkipIntroOutcome.ConfirmedNone -> put(fields.kind, "none")
+            SkipIntroOutcome.Unknown -> put(fields.kind, "unknown")
+        }
     }
 
     @Synchronized

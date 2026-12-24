@@ -87,6 +87,8 @@ class RemoteKeyMapperTest {
         }
         ActivityScenario.launch<PlayerActivity>(intent).use { scenario ->
             scenario.onActivity { activity ->
+                // As once the video is ready; the loading screen shows until then.
+                PlayerActivity::class.java.getDeclaredField("controlsAvailable").apply { isAccessible = true }.setBoolean(activity, true)
                 val field = PlayerActivity::class.java.getDeclaredField("isControlsVisible")
                 field.isAccessible = true
                 @Suppress("UNCHECKED_CAST")

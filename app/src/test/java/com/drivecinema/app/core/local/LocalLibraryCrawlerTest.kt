@@ -37,10 +37,27 @@ class LocalLibraryCrawlerTest {
         assertEquals(2 to 5, byFile.getValue("Breaking Bad - S02E05 - Title.mkv").let { it.season to it.episode })
         assertEquals("Season from the file name when it includes the show", 3 to 1,
             byFile.getValue("Breaking Bad - S03E01.mkv").let { it.season to it.episode })
-        assertEquals("Without the show name a loose episode counts as season 1", 1 to 2,
+        assertEquals("Its season is kept without the show's name too (BUG-022)", 4 to 2,
             byFile.getValue("S04E02.mkv").let { it.season to it.episode })
         assertTrue(library.shows.any { it.title == "Empty Show" && it.episodes.isEmpty() })
         assertTrue(library.films.all { it.sourceKey.startsWith(tree.toString()) })
+    }
+
+    /** BUG-027: the same rule as the Drive crawler's. */
+    @Test
+    fun samplesAndTrailersAreLeftOut() {
+        val library = LocalLibraryCrawler(
+            FakeDocumentTree()
+                .file("sample.mkv")
+                .file("Films/Film.2019.2160p-GRP/Film.2019.2160p-GRP.mkv")
+                .file("Films/Film.2019.2160p-GRP/Film.2019.2160p-GRP.Sample.mkv")
+                .file("Films/The Sample (2010).mkv")
+                .file("Series/Trailer Park Boys (2001)/Trailer Park Boys S01E01.mkv")
+                .file("Series/Trailer Park Boys (2001)/Season 02/Trailer Park Boys S02E01.mkv")
+                .file("Series/Trailer Park Boys (2001)/Season 02/sample.mkv")
+        ).crawl(tree)
+        assertEquals(setOf("Film.2019.2160p-GRP.mkv", "The Sample (2010).mkv"), library.films.map { it.fileName }.toSet())
+        assertEquals(listOf(1 to 1, 2 to 1), library.shows.single().episodes.map { it.season to it.episode })
     }
 
     @Test(expected = IllegalStateException::class)

@@ -21,6 +21,10 @@ class DesktopNaming(
     suspend fun readSeriesFolder(tokens: TokenProvider, seriesFolderId: String): SeriesFolderListing =
         withContext(Dispatchers.IO) { crawler.readSeriesFolder(seriesFolderId, tokens.getAccessToken()) }
 
+    /** The folder's name alone; the catalog keeps only TMDB's title. */
+    suspend fun folderName(tokens: TokenProvider, folderId: String): String =
+        withContext(Dispatchers.IO) { crawler.folderName(folderId, tokens.getAccessToken()) }
+
     companion object {
         /** A series from a computer folder (a `local:` id) has no Drive folder to check. */
         fun isDriveSeries(seriesId: String): Boolean = !seriesId.startsWith(LocalIds.PREFIX)

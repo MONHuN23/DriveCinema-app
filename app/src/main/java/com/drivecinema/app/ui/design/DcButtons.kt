@@ -2,7 +2,6 @@ package com.drivecinema.app.ui.design
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -21,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DcTheme
@@ -54,19 +51,31 @@ fun DcButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     loading: Boolean = false,
-    small: Boolean = false
+    small: Boolean = false,
+    growFromStart: Boolean = false
 ) {
     val form = DcTheme.formFactor
     val colors = dcButtonColors(kind)
     val interactionSource = remember { MutableInteractionSource() }
-    val radius = DcTokens.Radius.CONTROL.dp
+    val radius = DcTokens.Radius.PILL.dp
+    val tint = remember { DcContentTint() }
+    val style = if (kind == DcButtonKind.Primary) DcFocusStyle.BrandPrimary else DcFocusStyle.CapsuleFill
+    // The spinner can't read its colour in the draw phase, so a loading button keeps the recolouring layer.
+    val indication = DcFocusIndication(
+        colors = colors,
+        cornerRadius = radius,
+        focusedScale = 1.05f,
+        contentTint = if (loading) null else tint,
+        style = style,
+        growFromStart = growFromStart
+    )
     val content = if (enabled) colors.content else DcColors.Text1.copy(alpha = DcTokens.DISABLED_ALPHA)
     val textOnly = kind == DcButtonKind.Tertiary || kind == DcButtonKind.Destructive
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = if (small) form.smallButtonHeight else form.buttonHeight)
             .then(
-                if (enabled) Modifier.indication(interactionSource, DcFocusIndication(colors, radius))
+                if (enabled) Modifier.dcFocusIndication(interactionSource, indication)
                 else Modifier.background(dcDisabledContainer(kind), RoundedCornerShape(radius))
             )
             .clickable(
@@ -76,16 +85,16 @@ fun DcButton(
                 role = Role.Button,
                 onClick = { if (!loading) onClick() }
             )
-            .padding(horizontal = if (textOnly) 12.dp else if (small) 14.dp else 18.dp),
+            .padding(horizontal = if (textOnly) 14.dp else if (small) 16.dp else 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
     ) {
         if (loading) {
             CircularProgressIndicator(color = content, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
         } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
+            DcTintIcon(icon, color = { if (enabled) tint.color(colors) else content }, modifier = Modifier.size(20.dp))
         }
-        Text(text = text, style = form.type.label, color = content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        DcTintText(text, form.type.label, color = { if (enabled) tint.color(colors) else content })
     }
 }
 
@@ -118,7 +127,10 @@ fun DcIconButton(
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(size).indication(interactionSource, DcFocusIndication(colors, size / 2)),
+            Modifier.size(size).dcFocusIndication(
+                interactionSource,
+                DcFocusIndication(colors, size / 2, focusedScale = 1.05f, style = DcFocusStyle.CapsuleFill)
+            ),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = contentDescription, tint = colors.content, modifier = Modifier.size(24.dp))

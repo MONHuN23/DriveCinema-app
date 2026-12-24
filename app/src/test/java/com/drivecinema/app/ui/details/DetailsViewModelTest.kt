@@ -42,42 +42,6 @@ class DetailsViewModelTest {
     }
 
     @Test
-    fun testSmartPlayTargetsFirstUnwatchedEpisode() {
-        val episodes = listOf(
-            EpisodeItem("ep1", season = 1, episode = 1, isCompleted = true),
-            EpisodeItem("ep2", season = 1, episode = 2, isCompleted = false)
-        )
-        val target = DetailsViewModel.findNextTargetEpisode(episodes)
-        assertEquals("ep2", target?.id)
-    }
-
-    @Test
-    fun testSmartPlayWhenAllCompletedReturnsFirstEpisode() {
-        val episodes = listOf(
-            EpisodeItem("ep1", season = 1, episode = 1, isCompleted = true),
-            EpisodeItem("ep2", season = 1, episode = 2, isCompleted = true)
-        )
-        val target = DetailsViewModel.findNextTargetEpisode(episodes)
-        assertEquals("ep1", target?.id)
-    }
-
-    @Test
-    fun testSmartPlayEmptyListReturnsNull() {
-        val target = DetailsViewModel.findNextTargetEpisode(emptyList())
-        assertNull(target)
-    }
-
-    @Test
-    fun testSmartPlaySkipsUnavailableEpisodes() {
-        val episodes = listOf(
-            EpisodeItem(id = null, title = "Ep 1", season = 1, episode = 1, isAvailable = false),
-            EpisodeItem(id = "ep2", title = "Ep 2", season = 1, episode = 2, isAvailable = true, isCompleted = false)
-        )
-        val target = DetailsViewModel.findNextTargetEpisode(episodes)
-        assertEquals("ep2", target?.id)
-    }
-
-    @Test
     fun testEpisodeItemWithRichMetadata() {
         val ep = EpisodeItem(
             id = "drive_file_101",
@@ -98,23 +62,6 @@ class DetailsViewModelTest {
         assertEquals("/ozy.jpg", ep.stillPath)
         assertEquals(10.0, ep.voteAverage ?: 0.0, 0.01)
         assertEquals(true, ep.isAvailable)
-    }
-
-    /** Task L.3 / F-30: the phone/TV details show what is known per copy instead of a fixed "1080p". */
-    @Test
-    fun infoLinesArePerCopyInPlayOrderAndSkipCopiesWithNothingKnown() {
-        val drive = MediaSourceEntity(
-            "drive-id", "m", SourceKind.DRIVE, durationMs = 7_920_000, widthPx = 3840, heightPx = 2160,
-            videoCodec = "HEVC", audioCodec = "E-AC-3", audioChannels = 6, container = "MKV", isHdr = true
-        )
-        val local = MediaSourceEntity("content://local/Dune.mp4", "m", SourceKind.LOCAL, sizeBytes = 2_147_483_648)
-        val unknown = MediaSourceEntity("drive-other", "m", SourceKind.DRIVE)
-
-        assertEquals(
-            listOf("MP4 · 2.0 GB · This device", "2 h 12 min · 2160p HDR · HEVC · E-AC-3 5.1 · MKV · Drive"),
-            DetailsViewModel.infoLines(listOf(drive, unknown, local))
-        )
-        assertEquals(emptyList<String>(), DetailsViewModel.infoLines(listOf(unknown)))
     }
 
     @Test
@@ -138,8 +85,8 @@ class DetailsViewModelTest {
 
     private val episodes = (1..20).map { episode(21, it) } + (1..10).map { episode(23, it) }
 
-    private fun progress(id: String, positionMs: Long, completed: Boolean = false) =
-        PlaybackProgressEntity(id, positionMs = positionMs, durationMs = 1_320_000, isCompleted = completed)
+    private fun progress(id: String, positionMs: Long, completed: Boolean = false, at: Long = 1) =
+        PlaybackProgressEntity(id, positionMs = positionMs, durationMs = 1_320_000, isCompleted = completed, lastWatchedAt = at)
 
     /** Only the calls the details screen makes; anything else fails the test. */
     private fun fakeMediaDao(movie: MediaItemEntity? = null): MediaDao {
@@ -194,15 +141,33 @@ class DetailsViewModelTest {
         val viewModel = seriesViewModel(progress)
         viewModel.loadSeries("fg")
         advanceUntilIdle()
-        assertEquals("s21e1", viewModel.seriesState.value.nextEpisode?.id)
+        assertEquals("s21e4", viewModel.seriesState.value.nextEpisode?.id)
         assertEquals(600_000L, viewModel.seriesState.value.episodes.first { it.id == "s21e4" }.positionMs)
 
-        progress.value = (1..4).map { progress("s21e$it", 1_320_000, completed = true) }
+        progress.value = (1..4).map { progress("s21e$it", 1_320_000, completed = true, at = it.toLong()) }
         advanceUntilIdle()
 
         val state = viewModel.seriesState.value
         assertTrue(state.episodes.filter { it.season == 21 && it.episode <= 4 }.all { it.isCompleted })
         assertEquals("s21e5", state.nextEpisode?.id)
+    }
+
+    /** BUG-036: the page offers the episode Continue Watching does, not the first one that isn't finished. */
+    @Test
+    fun thePlayTargetFollowsTheEpisodeWatchedLast() = runTest(testDispatcher) {
+        suspend fun next(vararg progress: PlaybackProgressEntity): String? {
+            val viewModel = seriesViewModel(flowOf(progress.toList()))
+            viewModel.loadSeries("fg")
+            advanceUntilIdle()
+            return viewModel.seriesState.value.nextEpisode?.id
+        }
+        val started = progress("s21e1", 600_000, at = 1)
+        assertEquals("s21e1", next())
+        assertEquals("s23e4", next(started, progress("s23e4", 600_000, at = 2)))
+        assertEquals("s23e5", next(started, progress("s23e4", 1_320_000, completed = true, at = 2)))
+        assertEquals("the next season", "s23e1", next(started, progress("s21e20", 1_320_000, completed = true, at = 2)))
+        assertEquals("an episode the library has no copy of is passed over", "s21e1", next(started, progress("s22e1", 600_000, at = 2)))
+        assertEquals("all watched: from the start", "s21e1", next(*episodes.mapIndexed { i, ep -> progress(ep.id, 1_320_000, completed = true, at = i + 1L) }.toTypedArray()))
     }
 
     @Test

@@ -4,12 +4,14 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -133,6 +135,45 @@ class DatabaseMigrationTest {
             assertWatchHistoryIntact(db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun olderVersionsUpgradeWithUnknownDetailsAndIntactHistory() = runBlocking {
+        // FEAT-001: the matches and the watch history stay as they were; the origin starts as unknown (null).
+        // M5: so do a film's collection and release date, and there are no lists.
+        for (from in listOf(2, 5, 6)) {
+            context.deleteDatabase(dbName)
+            createDatabaseFromSchema(from)
+            seedRawRows()
+            SQLiteDatabase.openDatabase(context.getDatabasePath(dbName).path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+                raw.execSQL("UPDATE media_items SET tmdbId = 157336, genres = 'Drama' WHERE id = 'm1'")
+                raw.execSQL("INSERT INTO series (id, title, tmdbId, genres) VALUES ('s1', 'One Piece', 37854, 'Animation')")
+            }
+
+            val db = DriveCinemaDatabase.build(context, dbName)
+            try {
+                assertWatchHistoryIntact(db)
+                assertEquals(
+                    PlaybackProgressEntity("m1", positionMs = 120_000, durationMs = 7_200_000, isCompleted = false, lastWatchedAt = 1000),
+                    db.playbackProgressDao().getProgress("m1")
+                )
+                val film = db.mediaDao().getMediaItemById("m1")!!
+                assertEquals(157336, film.tmdbId)
+                assertEquals("Drama", film.genres)
+                assertNull(film.originalLanguage)
+                assertNull(film.originCountry)
+                assertNull(film.collectionId)
+                assertEquals("asked for its collection", listOf("m1"), db.mediaDao().getMoviesWithoutDetails().map { it.id })
+                assertEquals("no lists yet", 0, db.userListDao().allLists().size + db.userListDao().allItems().size)
+                val show = db.mediaDao().getSeriesById("s1")!!
+                assertEquals(37854, show.tmdbId)
+                assertNull(show.originalLanguage)
+                assertNull(show.originCountry)
+                assertEquals(7, db.openHelper.readableDatabase.version)
+            } finally {
+                db.close()
+            }
         }
     }
 

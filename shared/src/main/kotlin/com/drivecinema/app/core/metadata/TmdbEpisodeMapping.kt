@@ -63,6 +63,17 @@ object TmdbEpisodeMapping {
     }
 
     /**
+     * TMDB's only season cut into its broadcast parts, as the seasons of a folder with "Season 02" and later (BUG-025);
+     * empty unless every file of [local] has its episode in its own season's part. "Season 01" files numbered past the
+     * first part mean that the parts aren't the folder's seasons.
+     */
+    fun partsAsSeasons(episodes: List<TmdbEpisode>, local: List<Pair<Int, Int>>): Map<Int, List<TmdbEpisode>> {
+        val parts = broadcastParts(episodes).mapIndexed { index, part -> index + 1 to part }.toMap()
+        val fits = local.all { (season, episode) -> season < 1 || episode <= parts[season].orEmpty().size }
+        return if (fits && parts.size > 1) parts else emptyMap()
+    }
+
+    /**
      * Where running episode number [episode] falls when the show's seasons (specials left out) are counted one
      * after another: (TMDB season, 0-based position in it), or null past the last one. Bleach's 367th episode is
      * the first of season 2 ("Thousand-Year Blood War"), after season 1's 366.
@@ -84,32 +95,39 @@ object TmdbEpisodeMapping {
  */
 interface TmdbEpisodeSource {
     suspend fun seasons(tvId: Int): Result<List<TmdbSeason>>
-    suspend fun episodes(tvId: Int, season: Int): Result<List<TmdbEpisode>>
-    suspend fun tvdbOrder(tvId: Int): Result<Map<Int, List<TmdbEpisode>>>
+    /** [language] ("hu-HU") gives the titles in it; null is TMDB's default, English. */
+    suspend fun episodes(tvId: Int, season: Int, language: String? = null): Result<List<TmdbEpisode>>
+    /** Another season order that has the seasons [wanted], which TMDB lacks ([TmdbClient.getTvdbOrder]). */
+    suspend fun tvdbOrder(tvId: Int, wanted: Set<Int>): Result<Map<Int, List<TmdbEpisode>>>
 }
 
 /** [tmdb]'s answers, kept for this object's lifetime (one screen); only successes are kept, so a failure is retried. */
 class CachedTmdbEpisodeSource(private val tmdb: TmdbEpisodeSource) : TmdbEpisodeSource {
     private val seasonLists = mutableMapOf<Int, List<TmdbSeason>>()
-    private val seasonEpisodes = mutableMapOf<Pair<Int, Int>, List<TmdbEpisode>>()
-    private val tvdb = mutableMapOf<Int, Map<Int, List<TmdbEpisode>>>()
+    private val seasonEpisodes = mutableMapOf<Triple<Int, Int, String?>, List<TmdbEpisode>>()
+    private val tvdb = mutableMapOf<Pair<Int, Set<Int>>, Map<Int, List<TmdbEpisode>>>()
 
     override suspend fun seasons(tvId: Int): Result<List<TmdbSeason>> =
         seasonLists[tvId]?.let { Result.success(it) } ?: tmdb.seasons(tvId).onSuccess { seasonLists[tvId] = it }
 
-    override suspend fun episodes(tvId: Int, season: Int): Result<List<TmdbEpisode>> =
-        seasonEpisodes[tvId to season]?.let { Result.success(it) }
-            ?: tmdb.episodes(tvId, season).onSuccess { seasonEpisodes[tvId to season] = it }
+    override suspend fun episodes(tvId: Int, season: Int, language: String?): Result<List<TmdbEpisode>> {
+        val key = Triple(tvId, season, language)
+        return seasonEpisodes[key]?.let { Result.success(it) }
+            ?: tmdb.episodes(tvId, season, language).onSuccess { seasonEpisodes[key] = it }
+    }
 
-    override suspend fun tvdbOrder(tvId: Int): Result<Map<Int, List<TmdbEpisode>>> =
-        tvdb[tvId]?.let { Result.success(it) } ?: tmdb.tvdbOrder(tvId).onSuccess { tvdb[tvId] = it }
+    override suspend fun tvdbOrder(tvId: Int, wanted: Set<Int>): Result<Map<Int, List<TmdbEpisode>>> =
+        tvdb[tvId to wanted]?.let { Result.success(it) } ?: tmdb.tvdbOrder(tvId, wanted).onSuccess { tvdb[tvId to wanted] = it }
 }
 
 /**
  * Finds TMDB's data for a series folder's episodes, given as (season, episode) pairs. As before, folder season N
  * is TMDB season N. Fallbacks, each tried only when that doesn't fit:
  * - The folder names an arc that TMDB files as a season ([TmdbEpisodeMapping.arcSeason]); one extra request.
- * - A folder season TMDB doesn't have ("Bleach/Season 17"): the show's TVDB order is used, when TMDB has one.
+ * - A folder season TMDB doesn't have ("Bleach/Season 17", "Jujutsu Kaisen/Season 02"): the show's TVDB order or
+ *   "Seasons" episode group is used, when TMDB has one.
+ * - Still none, and TMDB has the whole show as one season: its broadcast parts are the seasons, when they fit every
+ *   file ([TmdbEpisodeMapping.partsAsSeasons]).
  * - A running episode number still unmatched ("One Piece - 1171"): [TmdbEpisodeMapping.absoluteEpisode].
  */
 class SeriesEpisodeMatcher(private val tmdb: TmdbEpisodeSource) {
@@ -117,7 +135,9 @@ class SeriesEpisodeMatcher(private val tmdb: TmdbEpisodeSource) {
     data class Match(
         val episodes: Map<Pair<Int, Int>, TmdbEpisode>,
         /** The arc's season, when the folder is one; its poster and overview fit better than the show's. */
-        val arc: TmdbSeason?
+        val arc: TmdbSeason?,
+        /** The season order the folder follows instead of TMDB's (folder season -> its episodes); empty: TMDB's own. */
+        val order: Map<Int, List<TmdbEpisode>> = emptyMap()
     )
 
     suspend fun match(tvId: Int, showName: String, folderTitle: String, local: List<Pair<Int, Int>>): Match {
@@ -156,13 +176,16 @@ class SeriesEpisodeMatcher(private val tmdb: TmdbEpisodeSource) {
         }
 
         // A season TMDB doesn't have means the folders follow TVDB, so TVDB's order wins for every season it has.
+        var order = emptyMap<Int, List<TmdbEpisode>>()
         if (missing.isNotEmpty()) {
-            val tvdb = tmdb.tvdbOrder(tvId).getOrNull().orEmpty()
-            if (missing.any { it in tvdb }) {
-                for ((season, episode) in local) {
-                    if (season !in bySeason) continue
-                    tvdb[season]?.getOrNull(episode - 1)?.let { found[season to episode] = it }
-                }
+            val tvdb = tmdb.tvdbOrder(tvId, missing).getOrNull().orEmpty()
+            if (missing.any { it in tvdb }) order = tvdb
+            else if (arc == null && missing.any { it > 1 }) seasonList().singleOrNull { it.seasonNumber >= 1 }?.let { only ->
+                order = TmdbEpisodeMapping.partsAsSeasons(episodesOf(only.seasonNumber).orEmpty(), local)
+            }
+            for ((season, episode) in local) {
+                if (season !in bySeason) continue
+                order[season]?.getOrNull(episode - 1)?.let { found[season to episode] = it }
             }
         }
 
@@ -183,6 +206,6 @@ class SeriesEpisodeMatcher(private val tmdb: TmdbEpisodeSource) {
                 if (fits) found[season to episode] = candidate
             }
         }
-        return Match(found, arc)
+        return Match(found, arc, order)
     }
 }

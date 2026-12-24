@@ -24,7 +24,7 @@ object SeriesFolderSearch {
 
     /** [find] for a series folder's name ("One Piece (Anime) (1999)"), read as the crawler reads it. */
     suspend fun findFolder(tmdb: TmdbClient, folderName: String): Result<Found?> {
-        val parsed = MediaFilenameParser.parseMovie(folderName)
+        val parsed = MediaFilenameParser.parseFolder(folderName)
         return find(tmdb, parsed.cleanTitle, parsed.year)
     }
 }

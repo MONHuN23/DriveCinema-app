@@ -4,11 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.dao.MediaDao
+import com.drivecinema.app.core.database.dao.WatchHistoryRow
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.metadata.MediaInfoFormat
+import com.drivecinema.app.core.player.ContinueWatching
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,8 +42,8 @@ data class MovieDetailsState(
     val movie: MediaItemEntity? = null,
     val progress: PlaybackProgressEntity? = null,
     val isLoading: Boolean = false,
-    /** Task L.3: one line per available copy, in play order. */
-    val infoLines: List<String> = emptyList()
+    /** Task L.3: the available copies, in play order. */
+    val copies: List<MediaSourceEntity> = emptyList()
 )
 
 data class SeriesDetailsState(
@@ -83,9 +85,10 @@ class DetailsViewModel(
             )
         }
 
-        /** The details screen's lines: one per copy, in play order; copies with nothing known are left out. */
-        fun infoLines(copies: List<MediaSourceEntity>): List<String> =
-            MediaInfoFormat.sortCopies(copies).mapNotNull { MediaInfoFormat.infoLine(it) }
+        /** The best copy's length, for a film whose runtime the catalog doesn't know. */
+        fun copyRuntimeSeconds(copies: List<MediaSourceEntity>): Int? =
+            MediaInfoFormat.sortCopies(copies).firstNotNullOfOrNull { it.durationMs?.takeIf { ms -> ms >= 60_000L } }
+                ?.let { (it / 1000).toInt() }
 
         /** Episode id → its row's short line, from the copy with the most known details. */
         fun episodeInfo(copies: List<MediaSourceEntity>): Map<String, String> =
@@ -93,11 +96,16 @@ class DetailsViewModel(
                 .mapNotNull { (id, list) -> MediaInfoFormat.bestKnown(list)?.let(MediaInfoFormat::shortLine)?.let { id to it } }
                 .toMap()
 
-        fun findNextTargetEpisode(episodes: List<EpisodeItem>): EpisodeItem? {
-            val available = episodes.filter { it.isAvailable }
-            if (available.isEmpty()) return null
-            return available.firstOrNull { !it.isCompleted } ?: available.first()
-        }
+        /** The watched ones of [episodes], the newest first, as [ContinueWatching] reads them. */
+        private fun watchHistory(episodes: List<MediaItemEntity>, progress: Map<String, PlaybackProgressEntity>): List<WatchHistoryRow> =
+            episodes.mapNotNull { ep ->
+                progress[ep.id]?.let {
+                    WatchHistoryRow(
+                        ep.id, ep.title, ep.type, ep.posterPath, ep.backdropPath, ep.seriesId, ep.seasonNumber, ep.episodeNumber,
+                        it.positionMs, it.durationMs, it.isCompleted, it.lastWatchedAt
+                    )
+                }
+            }.sortedByDescending { it.lastWatchedAt }
 
         /** The episode rows: catalog episodes with their progress (by catalog ID) and info line. */
         fun episodeItems(
@@ -137,7 +145,12 @@ class DetailsViewModel(
         loadJob = viewModelScope.launch {
             val movie = mediaDao.getMediaItemById(movieId)
             combine(progressForItem(movieId), sourcesForItem(movieId)) { progress, copies ->
-                MovieDetailsState(movie = movie, progress = progress, isLoading = false, infoLines = infoLines(copies))
+                MovieDetailsState(
+                    movie = movie,
+                    progress = progress,
+                    isLoading = false,
+                    copies = MediaInfoFormat.sortCopies(copies)
+                )
             }.collect { _movieState.value = it }
         }
     }
@@ -152,8 +165,12 @@ class DetailsViewModel(
             var firstEmission = true
 
             combine(progressForSeries(seriesId), sourcesForSeries(seriesId)) { progress, copies ->
-                episodeItems(rawEpisodes, progress.associateBy { it.mediaItemId }, episodeInfo(copies))
-            }.collect { episodes ->
+                val byEpisode = progress.associateBy { it.mediaItemId }
+                // The same rule as Continue Watching and the PC (BUG-036).
+                val next = ContinueWatching.nextEpisode(watchHistory(rawEpisodes, byEpisode), seriesId, rawEpisodes, series)
+                val items = episodeItems(rawEpisodes, byEpisode, episodeInfo(copies))
+                items to items.find { it.id == next?.id }
+            }.collect { (episodes, nextEpisode) ->
                 // Later emissions (player returned, sync wrote) keep the season the user picked.
                 val season = if (firstEmission) seasons.firstOrNull() ?: 1 else _seriesState.value.selectedSeason
                 firstEmission = false
@@ -162,7 +179,7 @@ class DetailsViewModel(
                     seasons = seasons,
                     selectedSeason = season,
                     episodes = episodes,
-                    nextEpisode = findNextTargetEpisode(episodes),
+                    nextEpisode = nextEpisode,
                     isLoading = false
                 )
             }

@@ -1,12 +1,14 @@
 package com.drivecinema.app.ui.player
 
 import android.graphics.Color
+import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.drivecinema.app.core.player.TrackLabels
 
@@ -75,6 +77,22 @@ object SubtitleTrackHelper {
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
+    }
+
+    /**
+     * Keeps subtitles clear of what covers the player: [bottomPx] and [endPx] from its bottom and right edge.
+     * shortcut: subtitles that carry their own position (some ASS, all picture ones) stay where the file puts them;
+     * move the whole subtitle view if that gets in the way.
+     */
+    fun place(playerView: PlayerView, bottomPx: Int, endPx: Int) {
+        val view = playerView.subtitleView ?: return
+        // The picture's frame: the black bars around it already hold a part of the distance.
+        val picture = view.parent as? View ?: return
+        if (picture.height == 0) return
+        val lift = (bottomPx - (playerView.height - picture.bottom)).coerceAtLeast(0)
+        view.setBottomPaddingFraction(maxOf(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION, lift.toFloat() / picture.height))
+        val right = (endPx - (playerView.width - picture.right)).coerceAtLeast(0)
+        if (view.paddingRight != right) view.setPadding(0, 0, right, 0)
     }
 
     /** TV: read from the sofa, larger than the phone default. */

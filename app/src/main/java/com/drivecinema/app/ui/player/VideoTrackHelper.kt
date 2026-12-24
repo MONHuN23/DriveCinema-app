@@ -62,11 +62,22 @@ object VideoTrackHelper {
         return unsupportedMessage(describeFormat(firstFormat))
     }
 
-    /** Classifies a playback error by the format of the renderer whose decoder failed to initialise. */
-    fun classifyDecoderFailure(error: PlaybackException): DecoderFailure {
-        if (error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) return DecoderFailure.NONE
-        val mimeType = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+    fun failedMimeType(error: PlaybackException): String? =
+        (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
             ?: (error.cause as? MediaCodecRenderer.DecoderInitializationException)?.mimeType
+
+    /** Failures after the decoder started, or of passthrough: FFmpeg can still play these formats (BUG-044). */
+    private val laterAudioFailures = setOf(
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+    )
+
+    /** Classifies a playback error by the format of the renderer whose decoder failed. */
+    fun classifyDecoderFailure(error: PlaybackException): DecoderFailure {
+        val mimeType = failedMimeType(error)
+        if (error.errorCode in laterAudioFailures && mimeType in PlayerRenderers.FFMPEG_AUDIO) return DecoderFailure.AUDIO
+        if (error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) return DecoderFailure.NONE
         return when {
             MimeTypes.isVideo(mimeType) -> DecoderFailure.VIDEO
             MimeTypes.isAudio(mimeType) -> DecoderFailure.AUDIO

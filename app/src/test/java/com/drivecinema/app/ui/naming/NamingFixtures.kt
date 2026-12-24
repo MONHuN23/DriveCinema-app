@@ -42,8 +42,8 @@ object NamingFixtures {
 
     val searched = NamingGuideState(query = "One Piece", seriesResults = listOf(onePiece, onePieceLive))
 
-    /** One Piece picked; season 22 open with its three rows when [open]. */
-    fun picked(open: Boolean = true) = searched.copy(
+    /** One Piece picked, season 22 shown with its three rows. */
+    fun picked() = searched.copy(
         picked = NamingPick.Series(
             onePiece,
             plan,
@@ -51,7 +51,7 @@ object NamingFixtures {
             sections = mapOf(
                 0 to NamingSeasonSection(0),
                 1 to NamingSeasonSection(1, arcOffered = true),
-                22 to NamingSeasonSection(22, isOpen = open, table = season22.takeIf { open })
+                22 to NamingSeasonSection(22, isOpen = true, table = season22)
             )
         )
     )

@@ -20,16 +20,12 @@ import androidx.compose.ui.unit.dp
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DcTheme
 
-/**
- * Milestone P: one numbered step of a task done in order (pairing a PC, a Help Center topic). [isHeading]: the title
- * names a part of a form (My PCs' steps); a Help topic's step is a sentence to read, not a heading.
- */
+/** Milestone P: one numbered part of a form done in order (pairing a PC); its title is a heading. */
 @Composable
 fun DcStep(
     number: Int,
     title: String,
     modifier: Modifier = Modifier,
-    isHeading: Boolean = true,
     content: @Composable ColumnScope.() -> Unit = {}
 ) {
     val tv = DcTheme.formFactor.isTv
@@ -45,7 +41,7 @@ fun DcStep(
                 title,
                 style = DcTheme.type.body,
                 color = DcColors.Text1,
-                modifier = if (isHeading) Modifier.semantics { heading() } else Modifier
+                modifier = Modifier.semantics { heading() }
             )
             content()
         }

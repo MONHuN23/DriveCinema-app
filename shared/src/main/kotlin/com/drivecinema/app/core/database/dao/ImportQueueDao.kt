@@ -28,9 +28,6 @@ interface ImportQueueDao {
     @Query("SELECT * FROM import_queue WHERE state = :state ORDER BY createdAt ASC")
     suspend fun withState(state: ImportState): List<ImportQueueEntity>
 
-    @Query("SELECT * FROM import_queue WHERE state = 'QUEUED' AND libraryRootId = :libraryRootId ORDER BY createdAt ASC LIMIT 1")
-    suspend fun nextQueued(libraryRootId: String): ImportQueueEntity?
-
     /** After a crash or restart: uploads that were running go back to the queue (their session is kept). */
     @Query("UPDATE import_queue SET state = 'QUEUED' WHERE state = 'UPLOADING'")
     suspend fun requeueInterrupted(): Int
@@ -44,7 +41,7 @@ interface ImportQueueDao {
     @Query("UPDATE import_queue SET bytesUploaded = :bytes WHERE importKey = :importKey")
     suspend fun setProgress(importKey: String, bytes: Long)
 
-    /** "Clear finished": removes done and cancelled entries (only the list; files on Drive and on disk stay). */
-    @Query("DELETE FROM import_queue WHERE state IN ('DONE', 'CANCELLED')")
-    suspend fun clearFinished(): Int
+    /** An entry whose file has another name now: its place is taken by an entry with the new path (FEAT-025). */
+    @Query("DELETE FROM import_queue WHERE importKey = :importKey")
+    suspend fun delete(importKey: String)
 }

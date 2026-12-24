@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -32,13 +34,17 @@ fun DcTextField(
     capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
     textStyle: TextStyle = DcTheme.type.body.copy(color = DcColors.Text1),
     supporting: String? = null,
+    /** With an icon in front (a search field), [label] is the hint inside the empty field. */
+    icon: ImageVector? = null,
     imeAction: ImeAction = ImeAction.Default,
     onImeAction: (() -> Unit)? = null
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
+        label = if (icon == null) ({ Text(label) }) else null,
+        placeholder = if (icon != null) ({ Text(label, style = textStyle, color = DcColors.Text3) }) else null,
+        leadingIcon = icon?.let { { Icon(it, contentDescription = null, tint = DcColors.Text2) } },
         singleLine = true,
         textStyle = textStyle,
         keyboardOptions = KeyboardOptions(

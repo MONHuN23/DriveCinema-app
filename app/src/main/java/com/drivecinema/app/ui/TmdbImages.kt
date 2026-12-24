@@ -16,6 +16,9 @@ object TmdbImages {
         /** 16:9 cards: Continue Watching and the episode rows on the series page. */
         WIDE_CARD("w500"),
 
+        /** The TV series page's episode panel: 736 px wide on a 1080p TV. */
+        PANEL_STILL("w780"),
+
         /** Full-width images: the TV's ambient backdrop and the details pages' header. */
         BACKDROP("w1280"),
     }
@@ -26,6 +29,8 @@ object TmdbImages {
     fun poster(path: String?): String? = url(path, Role.POSTER)
 
     fun wideCard(path: String?): String? = url(path, Role.WIDE_CARD)
+
+    fun panelStill(path: String?): String? = url(path, Role.PANEL_STILL)
 
     fun backdrop(path: String?): String? = url(path, Role.BACKDROP)
 

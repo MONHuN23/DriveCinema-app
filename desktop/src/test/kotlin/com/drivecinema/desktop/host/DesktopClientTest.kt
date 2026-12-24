@@ -6,11 +6,17 @@ import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.MediaType
+import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SourceKind
+import com.drivecinema.app.core.devicesync.SyncKeys
 import com.drivecinema.app.core.host.DiscoveredHost
 import com.drivecinema.app.core.host.HostLibrarySync
+import com.drivecinema.app.core.metadata.TmdbClient
 import com.drivecinema.app.core.player.TokenProvider
+import com.drivecinema.app.core.sync.DriveLibrarySyncEngine
+import com.drivecinema.app.core.sync.FolderQueueCrawler
 import com.drivecinema.desktop.library.DesktopDatabase
+import com.drivecinema.desktop.local.LibraryFolder
 import com.drivecinema.desktop.player.DesktopPlayback
 import com.drivecinema.desktop.player.DriveStreamProxy
 import com.drivecinema.desktop.player.HostStreamProxy
@@ -25,9 +31,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,16 +72,15 @@ class DesktopClientTest {
         otherPc = MediaHost(
             File(dir, "other-pc"),
             object : HostSettings {
-                override fun sharingEnabled() = sharing
-                override fun setSharingEnabled(enabled: Boolean) { sharing = enabled }
                 override fun allowVpn() = false
                 override fun setAllowVpn(allowed: Boolean) = Unit
             },
-            sharedFolders = { listOf(library.parent) },
+            folders = { listOf(LibraryFolder(library.parent.toString(), stream = sharing)) },
             computerName = { "Study PC" },
             httpsPort = 0, pairingPort = 0, discoveryPort = 0
         )
-        otherPc.setSharing(true)
+        sharing = true
+        otherPc.foldersChanged()
         db = DesktopDatabase.open(File(dir, "this-pc").apply { mkdirs() })
         hosts = HostLibrarySync(db, DesktopPairedHostStore(File(dir, "this-pc/paired-hosts.json")),
             runInTransaction = { block -> db.useWriterConnection { it.immediateTransaction { block() } } })
@@ -102,7 +112,7 @@ class DesktopClientTest {
         hosts.syncAll()
     }
 
-    private fun playback() = DesktopPlayback(db, vlcAvailable = { true }, hosts = hosts)
+    private fun playback() = DesktopPlayback(db, vlcAvailable = { true }, codecsMissing = { false }, hosts = hosts)
 
     @Test
     fun aPcCopyPlaysThroughTheLoopbackProxyWithSeeking() = runBlocking {
@@ -121,7 +131,8 @@ class DesktopClientTest {
     @Test
     fun whenThePcIsOffDrivePlaysInstead() = runBlocking {
         pairAndSync()
-        otherPc.setSharing(false)
+        sharing = false
+        otherPc.foldersChanged()
         val resolved = playback().resolve("drive-dune", false, driveProxy, hostProxy)
         assertEquals("drive-dune", resolved.progressKey)
     }
@@ -146,6 +157,43 @@ class DesktopClientTest {
         val url = (playback().resolve("drive-dune", false, driveProxy, hostProxy).request as PlaybackRequest.Ready).url
         val wrong = url.replace(Regex("""(:\d+/)[^/]+/"""), "$1guessed/")
         OkHttpClient().newCall(Request.Builder().url(wrong).build()).execute().use { assertEquals(404, it.code) }
+    }
+
+    /** BUG-035: a film only the PC has gets its picture at once, and the position saved before that can be shared. */
+    @Test
+    fun aPcsNewTitlesAreLookedUpWithoutARestart() = runBlocking {
+        Files.write(library.resolve("Big Buck Bunny (2008).mkv"), film)
+        val tmdb = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(
+                    if ("/search/movie" in request.path!!) """{"results":[{"id":10378,"title":"Big Buck Bunny","release_date":"2008-04-10","poster_path":"/bbb.jpg"}]}"""
+                    else """{"id":10378}"""
+                )
+            }
+            start()
+        }
+        try {
+            pairAndSync()
+            suspend fun bunny() = db.mediaDao().getAllMovies().single { it.title == "Big Buck Bunny" }
+            val copy = db.mediaSourceDao().getSourcesForItem(bunny().id).single().sourceKey
+            db.playbackProgressDao().saveProgress(PlaybackProgressEntity(copy, 60_000, 600_000))
+            suspend fun syncKey() = SyncKeys(db.deviceSyncDao().allSources(), db.deviceSyncDao().allTitles()).syncKeyOf(copy)
+            assertNull(syncKey())
+
+            val engine = DriveLibrarySyncEngine(
+                FolderQueueCrawler(), db.mediaDao(), db.syncMetadataDao(), TmdbClient(apiKey = "k", baseUrl = tmdb.url("/3").toString())
+            )
+            val pcs = DesktopPcs(scope, hosts, ownHostId = { null }, afterSync = { engine.enrichExistingCatalog() })
+            pcs.syncAll().join()
+            assertEquals("/bbb.jpg", bunny().posterPath)
+            assertEquals("tmdb:movie:10378", syncKey())
+
+            val asked = tmdb.requestCount
+            pcs.syncAll().join()
+            assertEquals("nothing new came, so TMDB is asked nothing", asked, tmdb.requestCount)
+        } finally {
+            tmdb.shutdown()
+        }
     }
 
     @Test

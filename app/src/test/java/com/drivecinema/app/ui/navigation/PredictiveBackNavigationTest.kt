@@ -14,10 +14,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
-import com.drivecinema.app.ui.search.SearchViewModel
 import com.drivecinema.app.ui.setup.SettingsLabels
 import com.drivecinema.app.ui.setup.SetupGuideContent
-import androidx.compose.ui.test.hasTestTag
 import com.drivecinema.app.ui.setup.SetupUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,10 +36,8 @@ class PredictiveBackNavigationTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private val searchViewModel = SearchViewModel(NavTestLibrary.mediaDao(), debounceMs = 0L)
-
     private fun show(navigator: AppNavigator, isTv: Boolean = true) {
-        rule.setContent { NavTestLibrary.Screens(navigator, isTv, searchViewModel) }
+        rule.setContent { NavTestLibrary.Screens(navigator, isTv) }
         rule.waitForIdle()
     }
 
@@ -68,7 +64,7 @@ class PredictiveBackNavigationTest {
         pressBack()
 
         assertEquals(Screen.Grid(GridKind.FILMS), navigator.current)
-        rule.onNodeWithText("(7)").assertExists()    // the grid's header: Films (7)
+        rule.onNodeWithText("7 titles").assertExists()    // the grid's header: Films (7)
         pressBack()
         assertEquals(Screen.Home, navigator.current)
     }
@@ -128,15 +124,15 @@ class PredictiveBackNavigationTest {
         show(navigator)
         rule.onAllNodes(hasText("Search") and hasClickAction()).onFirst().performClick()
         rule.waitForIdle()
-        rule.onNode(hasSetTextAction()).performTextInput("Dun")
-        rule.waitForIdle()
+        "DUN".forEach { rule.onNodeWithTag("tv_key_$it").performClick() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Dune") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
 
         clickCard("Dune")
         assertEquals(Screen.MovieDetails(NavTestLibrary.movie("Dune").id), navigator.current)
         pressBack()
 
         assertEquals(Screen.Search, navigator.current)
-        rule.onNode(hasSetTextAction()).assert(hasText("Dun"))
+        rule.onNodeWithTag("tv_search_words").assert(hasText("dun"))
     }
 
     @Test
@@ -157,7 +153,7 @@ class PredictiveBackNavigationTest {
         var cancelled = 0
         rule.setContent {
             NavTestLibrary.Screens(
-                navigator, isTv = true, searchViewModel = searchViewModel, setup = setup,
+                navigator, isTv = true, setup = setup,
                 setupActions = NavTestLibrary.setupActions(navigator, cancelLibrarySwitch = { cancelled++ })
             )
         }
@@ -207,21 +203,15 @@ class PredictiveBackNavigationTest {
         assertEquals(Screen.FolderPicker, navigator.current)
     }
 
-    /** Task P.4: phone Help home → topic → Next shows the next topic in its place; Back returns to the Help home. */
+    /** Task P.4: phone Help home → topic, and Back returns to the Help home. */
     @Test
-    fun aHelpTopicsNextLinkReplacesItAndBackReturnsToTheHelpHome() {
+    fun aHelpTopicOpensAndBackReturnsToTheHelpHome() {
         val navigator = AppNavigator(listOf(Screen.Home, Screen.Settings, Screen.SetupGuide))
         show(navigator, isTv = false)
 
         rule.onNodeWithTag("help_list").performScrollToNode(hasText("Set up your folders"))
         clickCard("Set up your folders")
         assertEquals(Screen.HelpTopic(SetupGuideContent.FOLDERS), navigator.current)
-
-        rule.onNodeWithTag("help_topic_page").performScrollToNode(hasTestTag("help_next"))
-        rule.onNodeWithTag("help_next").performClick()
-        rule.waitForIdle()
-        assertEquals(Screen.HelpTopic(SetupGuideContent.FILM_NAMES), navigator.current)
-        assertEquals(4, navigator.backStack.size)
 
         pressBack()
         assertEquals(Screen.SetupGuide, navigator.current)
@@ -258,11 +248,11 @@ class PredictiveBackNavigationTest {
         show(navigator, isTv = false)
         rule.onAllNodes(hasText("Search") and hasClickAction()).onFirst().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Search films and series by title...").assertExists()
+        rule.onNodeWithText("Search films and series").assertExists()
 
         pressBack()
 
-        rule.onNodeWithText("Search films and series by title...").assertDoesNotExist()
+        rule.onNodeWithText("Search films and series").assertDoesNotExist()
         rule.onNodeWithText("DriveCinema").assertExists()
         assertFalse(rule.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
@@ -275,7 +265,7 @@ class PredictiveBackNavigationTest {
         rule.onAllNodes(hasText("Search") and hasClickAction()).onFirst().performClick()
         rule.waitForIdle()
         rule.onNode(hasSetTextAction()).performTextInput("Dun")
-        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Dune") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
 
         clickCard("Dune")
         assertEquals(Screen.MovieDetails(NavTestLibrary.movie("Dune").id), navigator.current)

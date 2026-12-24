@@ -93,7 +93,11 @@ class FolderCheck(
 
     suspend fun check(listing: SeriesFolderListing, today: LocalDate = LocalDate.now()): Result<Report> {
         val found = SeriesFolderSearch.findFolder(tmdb, listing.seriesFolderName).getOrElse { return Result.failure(it) }
-        val keys = listing.files.associateWith { SeriesLayout.episodeKey(it.seasonFolderName, it.name) }
+        val folderTitle = MediaFilenameParser.parseFolder(listing.seriesFolderName).cleanTitle
+        val byFolder = listing.files.groupBy { it.folderId to it.seasonFolderName }.mapValues { (folder, files) ->
+            SeriesLayout.episodeKeys(folder.second, files.map { it.name }, folderTitle)
+        }
+        val keys = listing.files.associateWith { byFolder.getValue(it.folderId to it.seasonFolderName).getValue(it.name) }
         if (found == null) {
             val files = keys.map { (file, key) -> FileResult.NotRecognised(file, key, Reason.NOT_ON_TMDB, null) }
             return Result.success(Report(listing, null, null, files, emptyList(), emptyList()))
@@ -101,27 +105,49 @@ class FolderCheck(
         val tvId = found.show.tmdbId
         // The file name alone ("Show S02E03" without its folder): where a misplaced file belongs.
         val alone = keys.mapValues { (file, key) ->
-            if (file.seasonFolderName == null || key.pattern == EpisodeNamePattern.NONE) null
-            else SeriesLayout.episodeKey(null, file.name)
+            if (file.seasonFolderName == null || key.pattern == EpisodeNamePattern.NONE) null else ownPlace(file)
         }
-        val wanted = (keys.values.map { it.pair } + alone.values.mapNotNull { it?.pair }).distinct()
-        val match = SeriesEpisodeMatcher(source).match(tvId, found.show.title, found.searchTitle, wanted)
+        val matcher = SeriesEpisodeMatcher(source)
+        // Apart from each other: where a file might belong must not change how the folder itself is read.
+        val match = matcher.match(tvId, found.show.title, found.searchTitle, keys.values.flatMap { it.pairs }.distinct())
+        val aloneMatch = matcher.match(tvId, found.show.title, found.searchTitle, alone.values.mapNotNull { it?.pair }.distinct())
         val seasons = source.seasons(tvId).getOrElse { emptyList() }
         // A folder of fansub names ("One Piece - 1171") gets fansub suggestions, in the folder most of them are in.
         val running = keys.entries.filter { it.value.pattern == EpisodeNamePattern.RUNNING_NUMBER }
-        val fansubFolder = if (match.arc == null && running.size * 2 > keys.size) {
-            running.groupingBy { it.key.seasonFolderName }.eachCount().maxByOrNull { it.value }?.let { Folder(it.key) }
+        val fansubFolder = if (match.arc == null && match.order.isEmpty() && running.size * 2 > keys.size) {
+            running.groupingBy { it.key.seasonFolderName }.eachCount().maxByOrNull { it.value }
+                ?.let { EpisodeNamer.FansubFolder(it.key) }
         } else null
-        val namer = Namer(found, match.arc, fansubFolder, seasons)
+        val order = match.order.ifEmpty { aloneMatch.order }
+        val namer = EpisodeNamer(found.show, match.arc, order, seasons, source, fansubFolder)
 
-        val byEpisode = keys.entries
-            .filter { (_, key) -> key.pattern != EpisodeNamePattern.NONE }
-            .mapNotNull { (file, key) -> match.episodes[key.pair]?.let { it to file } }
+        // A folder without a season number is never a season's place, so its files don't count as having an episode.
+        val placed = keys.filterValues { it.pattern != EpisodeNamePattern.NONE && !it.seasonFolderWithoutNumber }
+        val byEpisode = placed.entries
+            .mapNotNull { (file, key) -> match.episodes[key.pair]?.let { it.key to file } }
             .groupBy({ it.first }, { it.second })
+        val have = placed.values.flatMap { it.pairs }.mapNotNull { match.episodes[it] }.distinctBy { it.key }
+        val haveKeys = have.map { it.key }.toSet()
+
+        val ownEpisodes = namer.seasonsWith(have)
+        val titles by lazy { EpisodeTitleMatcher(listOf(found.show.title, folderTitle)) }
+        var hungarian: Map<Pair<Int, Int>, TmdbEpisode>? = null
+
+        /** The episode whose title is in [file]'s name, of the seasons the folder has. */
+        suspend fun byTitle(file: SeriesFolderListing.ListedFile): TmdbEpisode? {
+            val title = titles.titleIn(file.name, keys.getValue(file)) ?: return null
+            val translated = hungarian ?: ownEpisodes.map { it.seasonNumber }.distinct()
+                .flatMap { source.episodes(tvId, it, EpisodeTitleMatcher.HUNGARIAN_CODE).getOrElse { emptyList() } }
+                .associateBy { it.key }.also { hungarian = it }
+            val named = ownEpisodes.map { EpisodeTitleMatcher.Named(it, listOfNotNull(
+                EpisodeTitleMatcher.ENGLISH to it.name, translated[it.key]?.let { hu -> EpisodeTitleMatcher.HUNGARIAN to hu.name }
+            ).toMap()) }
+            return titles.match(title, named)?.takeIf { it.exact && !it.ambiguous }?.episode
+        }
 
         suspend fun suggestionFor(file: SeriesFolderListing.ListedFile): Suggestion? {
-            val episode = alone[file]?.let { match.episodes[it.pair] } ?: return null
-            if (byEpisode[episode].orEmpty().any { it != file }) return null // another file already is that episode
+            val episode = alone[file]?.let { aloneMatch.episodes[it.pair] } ?: byTitle(file) ?: return null
+            if (byEpisode[episode.key].orEmpty().any { it != file }) return null // another file already is that episode
             return namer.suggest(episode, LibraryNames.extensionOf(file.name) ?: "mkv")
         }
 
@@ -130,86 +156,42 @@ class FolderCheck(
             val fileSays = key.fileSeason
             when {
                 key.pattern == EpisodeNamePattern.NONE ->
-                    FileResult.NotRecognised(file, key, Reason.NO_EPISODE_NUMBER, null)
-                episode == null -> FileResult.NotRecognised(
+                    FileResult.NotRecognised(file, key, Reason.NO_EPISODE_NUMBER, suggestionFor(file))
+                episode == null || key.seasonFolderWithoutNumber -> FileResult.NotRecognised(
                     file, key,
                     if (key.seasonFolderWithoutNumber) Reason.SEASON_FOLDER_WITHOUT_NUMBER else Reason.NOT_ON_TMDB,
                     suggestionFor(file)
                 )
                 match.arc == null && file.seasonFolderName != null && fileSays != null && fileSays != key.season ->
                     FileResult.SeasonMismatch(file, key, episode, fileSays, suggestionFor(file))
-                byEpisode.getValue(episode).size > 1 ->
-                    FileResult.Duplicate(file, key, episode, byEpisode.getValue(episode) - file, suggestionFor(file))
+                byEpisode.getValue(episode.key).size > 1 ->
+                    FileResult.Duplicate(file, key, episode, byEpisode.getValue(episode.key) - file, suggestionFor(file))
                 else -> FileResult.Matched(file, key, episode)
             }
         }
 
-        // Missing: aired episodes of the TMDB seasons the folder's files are read into.
-        val haveSeasons = if (match.arc != null) setOf(match.arc.seasonNumber)
-        else byEpisode.keys.map { it.seasonNumber }.toSet()
-        val have = byEpisode.keys.map { it.seasonNumber to it.episodeNumber }.toSet()
-        val missing = haveSeasons.sorted().flatMap { season ->
-            source.episodes(tvId, season).getOrElse { emptyList() }
-                .filter { (it.seasonNumber to it.episodeNumber) !in have && aired(it, today) }
-                .sortedBy { it.episodeNumber }
-                .map { Missing(it, namer.suggest(it, commonExtension(listing))) }
-        }
+        // Missing: aired episodes of the seasons the folder's files are read into.
+        val missing = ownEpisodes.filter { it.key !in haveKeys && aired(it, today) }
+            .map { Missing(it, namer.suggest(it, commonExtension(listing))) }
         return Result.success(Report(listing, found.show, match.arc, results, missing, seasons))
     }
 
-    private fun aired(episode: TmdbEpisode, today: LocalDate): Boolean =
-        episode.airDate?.let { runCatching { !LocalDate.parse(it).isAfter(today) }.getOrNull() } ?: false
+    /** What [file]'s name says without its folder; null when its season can't be told ("Season 02/05.mkv"). */
+    private fun ownPlace(file: SeriesFolderListing.ListedFile): EpisodeKey? {
+        val own = SeriesLayout.episodeKey(null, file.name)
+        return when {
+            own.fileSeason != null -> own
+            file.seasonFolderName?.let { MediaFilenameParser.isSpecialsFolder(it) } == true -> own.copy(season = 0)
+            else -> own.takeIf { it.pattern == EpisodeNamePattern.RUNNING_NUMBER }
+        }
+    }
 
     private fun commonExtension(listing: SeriesFolderListing): String =
         listing.files.mapNotNull { LibraryNames.extensionOf(it.name)?.lowercase() }
             .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: "mkv"
 
-    private data class Folder(val name: String?)
-
-    /**
-     * Names in the folder's own layout: the show's seasons; the arc's broadcast parts for an arc folder; running
-     * numbers in [fansub]'s folder for a fansub folder (only when TMDB numbers the episode the same way).
-     */
-    private inner class Namer(
-        found: SeriesFolderSearch.Found,
-        private val arc: TmdbSeason?,
-        private val fansub: Folder?,
-        private val seasons: List<TmdbSeason>
-    ) {
-        private val tvId = found.show.tmdbId
-        private val title = if (arc != null) LibraryNames.arcTitle(found.show.title, arc.name)
-        else LibraryNames.clean(found.show.title)
-        private var parts: List<List<TmdbEpisode>>? = null
-
-        /** [episode]'s number counted through the seasons, as [TmdbEpisodeMapping.absoluteEpisode] counts. */
-        private suspend fun runningNumber(episode: TmdbEpisode): Int? {
-            if (episode.seasonNumber < 1) return null
-            val position = source.episodes(tvId, episode.seasonNumber).getOrElse { return null }
-                .sortedBy { it.episodeNumber }.indexOfFirst { it.episodeNumber == episode.episodeNumber }
-            if (position < 0) return null
-            return seasons.filter { it.seasonNumber in 1 until episode.seasonNumber }.sumOf { it.episodeCount } + position + 1
-        }
-
-        suspend fun suggest(episode: TmdbEpisode, extension: String): Suggestion {
-            if (arc != null && episode.seasonNumber == arc.seasonNumber) {
-                val split = parts ?: TmdbEpisodeMapping.broadcastParts(
-                    source.episodes(tvId, arc.seasonNumber).getOrElse { emptyList() }
-                ).also { parts = it }
-                split.forEachIndexed { part, list ->
-                    val index = list.indexOfFirst { it.episodeNumber == episode.episodeNumber }
-                    if (index >= 0) return Suggestion(
-                        episode, LibraryNames.seasonFolder(part + 1),
-                        LibraryNames.episodeFile(title, part + 1, index + 1, extension)
-                    )
-                }
-            }
-            if (fansub != null && runningNumber(episode) == episode.episodeNumber) {
-                return Suggestion(episode, fansub.name, LibraryNames.fansubFile(title, episode.episodeNumber, extension))
-            }
-            return Suggestion(
-                episode, LibraryNames.seasonFolder(episode.seasonNumber),
-                LibraryNames.episodeFile(title, episode.seasonNumber, episode.episodeNumber, extension)
-            )
-        }
+    internal companion object {
+        fun aired(episode: TmdbEpisode, today: LocalDate): Boolean =
+            episode.airDate?.let { runCatching { !LocalDate.parse(it).isAfter(today) }.getOrNull() } ?: false
     }
 }

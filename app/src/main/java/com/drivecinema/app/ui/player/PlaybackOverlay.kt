@@ -1,7 +1,6 @@
 package com.drivecinema.app.ui.player
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +49,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -58,288 +61,193 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.drivecinema.app.core.player.PlayerTitle
+import com.drivecinema.app.theme.DcColors
+import com.drivecinema.app.theme.DcTheme
+import com.drivecinema.app.ui.design.DcControlColors
+import com.drivecinema.app.ui.design.DcFocusIndication
+import com.drivecinema.app.ui.design.DcFocusStyle
+import com.drivecinema.app.ui.design.DcTokens
+import com.drivecinema.app.ui.design.dcFocusIndication
 import com.drivecinema.app.ui.icons.AppIcons
 
-// Task L.5: filled, borderless controls (no outlines). On TV the focused control turns white with dark content and
-// grows a little, the usual Google TV focus style; on the phone controls look the same, just without focus.
-private val Accent = Color(0xFFE50914)
-private val ControlIdle = Color(0x59000000)
-private val PillIdle = Color(0x4D000000)
-private val OnFocused = Color(0xFF111318)
-private val TextIdle = Color(0xFFF0F2F5)
+/** A control over the picture at rest. */
+private val ControlIdle = Color(0xCC16181D)
+/** The button whose menu is open. */
+private val ControlOpenTv = Color(0xFF4A4F5C)
+internal val PlayerTextDim = Color(0xFFD3D6DB)
+/** The scrim's colour: the canvas. */
+internal fun scrim(alpha: Float) = DcColors.Canvas.copy(alpha = alpha)
 
-// The bottom row under the timeline (Previous, Play/Pause, times). Skip intro sits level with the Next episode pill,
-// just above the timeline: the overlay's bottom padding, this row, the timeline (36 dp) and the spacers between them.
-private val ControlsRowHeight = 44.dp
-private val AboveTimelineBottom = 20.dp + ControlsRowHeight + 4.dp + 36.dp + 12.dp
+/** FEAT-009: the player has one arrangement for each of these. */
+internal enum class PlayerLayout { TV, LANDSCAPE, PORTRAIT }
 
 @Composable
+@ReadOnlyComposable
+internal fun playerLayout(): PlayerLayout {
+    val screen = LocalConfiguration.current
+    return when {
+        DcTheme.formFactor.isTv -> PlayerLayout.TV
+        screen.screenWidthDp >= screen.screenHeightDp -> PlayerLayout.LANDSCAPE
+        else -> PlayerLayout.PORTRAIT
+    }
+}
+
+/** Half the height of a 16:9 picture as wide as the screen: where the portrait player's text and buttons go. */
+@Composable
+@ReadOnlyComposable
+internal fun portraitHalfPicture(): Dp = (LocalConfiguration.current.screenWidthDp * 9 / 32).dp
+
+/** Skip intro's distance from the bottom: above the timeline while the controls show, near the edge without them. */
+@Composable
+@ReadOnlyComposable
+internal fun skipIntroBottom(controlsVisible: Boolean): Dp = when (playerLayout()) {
+    PlayerLayout.TV -> if (controlsVisible) 184.dp else 44.dp
+    PlayerLayout.LANDSCAPE -> if (controlsVisible) 124.dp else 28.dp
+    PlayerLayout.PORTRAIT -> (LocalConfiguration.current.screenHeightDp / 2).dp - portraitHalfPicture() + 10.dp
+}
+
+/**
+ * FEAT-009: the controls over the video. TV: title and timeline at the bottom, all playback buttons in one row under
+ * them, Subtitles and Audio on its right, Details at the top right. Phone: Play in the middle, the menus at the top
+ * right, Previous and Next under the timeline; upright, the text and timeline sit below the picture.
+ */
+@Composable
 fun PlaybackOverlay(
-    title: String,
+    title: PlayerTitle,
     isPlaying: Boolean,
     currentPositionMs: Long,
     durationMs: Long,
     bufferedPositionMs: Long = 0L,
     audioTracks: List<AudioTrackInfo>,
-    nextEpisodeTitle: String? = null,
-    isEnded: Boolean = false,
     playPauseFocusRequester: FocusRequester? = null,
     onPlayPauseClick: () -> Unit,
     onSeekRelative: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
-    onAudioTrackClick: () -> Unit,
-    onNextEpisodeClick: () -> Unit = {},
+    onMenuClick: (PlayerMenuKind) -> Unit,
     /** Task K.1: subtitle tracks inside the file; the button shows only when there are any. */
     subtitleTracks: List<SubtitleTrackInfo> = emptyList(),
-    onSubtitleClick: () -> Unit = {},
-    /** Task P.8: focus goes back to the Subtitles or Audio button when its track panel closes (TV). */
-    subtitleFocusRequester: FocusRequester? = null,
-    audioFocusRequester: FocusRequester? = null,
-    /** The bottom row's Previous episode button; shown only when there is a previous episode. */
+    hasNextEpisode: Boolean = false,
+    onNextEpisodeClick: () -> Unit = {},
     hasPreviousEpisode: Boolean = false,
     onPreviousEpisodeClick: () -> Unit = {},
-    /** Details (top right and on the end-of-video card): the film's page, or the series' page; null hides it. */
-    onDetailsClick: (() -> Unit)? = null,
-    /** The Skip intro button lives outside the overlay; the TV focus order steps to it from the centre row and the timeline. */
+    /** Details shows only when the catalog item is known. */
+    hasDetails: Boolean = false,
+    openMenu: PlayerMenuKind? = null,
+    menuAnchors: Map<PlayerMenuKind, PlayerMenuAnchor> = rememberPlayerMenuAnchors(),
+    /** The Skip intro button lives outside the overlay; the TV focus order steps to it between Details and the timeline. */
     skipIntroVisible: Boolean = false,
     skipIntroFocusRequester: FocusRequester? = null,
     timelineFocusRequester: FocusRequester? = null,
+    /** The "no sound" note's Close button, left of Details, while it shows (TV). */
+    noticeFocusRequester: FocusRequester? = null,
     onBackPressed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // TV focus order (design: Variant B). Up/Down move one level: top bar, centre row, Skip intro / Next episode,
-    // timeline, bottom row. A target is used only while it is on screen, or focus would reach nothing (F-32).
-    val ownCentreFocus = remember { FocusRequester() }
-    val centreFocus = playPauseFocusRequester ?: ownCentreFocus
+    val ownPlayFocus = remember { FocusRequester() }
+    val playFocus = playPauseFocusRequester ?: ownPlayFocus
     val ownTimelineFocus = remember { FocusRequester() }
     val timelineFocus = timelineFocusRequester ?: ownTimelineFocus
-    val bottomPlayFocus = remember { FocusRequester() }
-    val previousFocus = remember { FocusRequester() }
-    val nextPillFocus = remember { FocusRequester() }
-    val showNextPill = !isEnded && !nextEpisodeTitle.isNullOrEmpty()
-    val aboveTimeline = when {
-        showNextPill -> nextPillFocus
-        skipIntroVisible && skipIntroFocusRequester != null -> skipIntroFocusRequester
-        else -> null
-    }
-    val topBarFocus = Modifier.focusProperties { if (!isEnded) down = centreFocus }
-    val centreRowFocus = Modifier.focusProperties { down = aboveTimeline ?: timelineFocus }
+    val hasSubtitles = subtitleTracks.isNotEmpty()
+    val hasAudioMenu = AudioTrackHelper.shouldShowSelector(audioTracks)
+    // A button that disappears while focused hands the focus on (the F-32 lesson).
+    val previousHandOver = rememberFocusHandOver(hasPreviousEpisode, playFocus)
+    val nextHandOver = rememberFocusHandOver(hasNextEpisode, playFocus)
+    val subtitlesHandOver = rememberFocusHandOver(hasSubtitles, playFocus)
+    val audioHandOver = rememberFocusHandOver(hasAudioMenu, playFocus)
 
-    // A Previous or Next button that disappears while focused hands the focus on (the F-32 lesson). Compose reports
-    // the button as unfocused while removing it, before the effect runs, so that last report is ignored.
-    val previousShown by rememberUpdatedState(hasPreviousEpisode)
-    val nextPillShown by rememberUpdatedState(showNextPill)
-    var previousFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(hasPreviousEpisode) {
-        if (!hasPreviousEpisode && previousFocused) {
-            previousFocused = false
-            kotlinx.coroutines.yield()
-            runCatching { if (isEnded) timelineFocus.requestFocus() else bottomPlayFocus.requestFocus() }
-        }
+    val layout = playerLayout()
+    val isTv = layout == PlayerLayout.TV
+    val detailsFocus = menuAnchors.getValue(PlayerMenuKind.DETAILS).focus
+    // TV: Up and Down step through Details, Skip intro, the timeline and the buttons. A target is used only while it is
+    // on screen, or focus would reach nothing (F-32).
+    val skipIntroFocus = skipIntroFocusRequester.takeIf { skipIntroVisible }
+    val buttonFocus = Modifier.focusProperties {
+        up = timelineFocus
+        down = FocusRequester.Cancel
     }
-    var nextPillFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(showNextPill) {
-        if (!showNextPill && nextPillFocused) {
-            nextPillFocused = false
-            kotlinx.coroutines.yield()
-            if (!isEnded) runCatching { centreFocus.requestFocus() }
+    val detailsFocusOrder = Modifier.focusProperties {
+        if (isTv) {
+            down = skipIntroFocus ?: timelineFocus
+            left = noticeFocusRequester ?: FocusRequester.Cancel
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("playback_overlay_container")
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xCC0A0B0E),
-                        Color(0x14000000),
-                        Color(0x14000000),
-                        Color(0xE60A0B0E)
-                    )
-                )
+    val menuButtons: @Composable (MenuButtonLook, kinds: Set<PlayerMenuKind>) -> Unit = { look, kinds ->
+        val open = { kind: PlayerMenuKind -> { onMenuClick(kind) } }
+        if (hasSubtitles && PlayerMenuKind.SUBTITLES in kinds) {
+            MenuButton(
+                AppIcons.Subtitles, "Subtitles", look, openMenu == PlayerMenuKind.SUBTITLES,
+                menuAnchors.getValue(PlayerMenuKind.SUBTITLES), open(PlayerMenuKind.SUBTITLES),
+                (if (isTv) buttonFocus else Modifier).then(subtitlesHandOver).testTag("player_subtitle_button")
             )
-    ) {
-        // Top: back + title, subtitle and audio buttons on the right.
+        }
+        if (hasAudioMenu && PlayerMenuKind.AUDIO in kinds) {
+            MenuButton(
+                AppIcons.Audiotrack, "Audio", look, openMenu == PlayerMenuKind.AUDIO,
+                menuAnchors.getValue(PlayerMenuKind.AUDIO), open(PlayerMenuKind.AUDIO),
+                (if (isTv) buttonFocus else Modifier).then(audioHandOver).testTag("player_audio_button")
+            )
+        }
+        if (hasDetails && PlayerMenuKind.DETAILS in kinds) {
+            MenuButton(
+                AppIcons.Info, "Details", look, openMenu == PlayerMenuKind.DETAILS,
+                menuAnchors.getValue(PlayerMenuKind.DETAILS), open(PlayerMenuKind.DETAILS),
+                detailsFocusOrder.testTag("player_details_button")
+            )
+        }
+    }
+    val playbackButtons: @Composable (side: Dp, sideIcon: Dp, play: Dp, playIcon: Dp, names: Boolean) -> Unit = { side, sideIcon, play, playIcon, names ->
+        PlayerControl(
+            onClick = { onSeekRelative(-10000L) },
+            name = if (names) "Back 10 seconds" else null,
+            modifier = (if (isTv) buttonFocus else Modifier).size(side).testTag("player_rewind_button")
+        ) { SeekIcon(forward = false, size = sideIcon) }
+        PlayerControl(
+            onClick = onPlayPauseClick,
+            primary = true,
+            focusRequester = playFocus,
+            modifier = (if (isTv) buttonFocus else Modifier).size(play).testTag("player_play_pause_button")
+        ) {
+            Icon(
+                if (isPlaying) AppIcons.Pause else AppIcons.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(playIcon)
+            )
+        }
+        PlayerControl(
+            onClick = { onSeekRelative(10000L) },
+            name = if (names) "Forward 10 seconds" else null,
+            modifier = (if (isTv) buttonFocus else Modifier).size(side).testTag("player_forward_button")
+        ) { SeekIcon(forward = true, size = sideIcon) }
+    }
+    val timeline: @Composable (TextStyle, Dp, Modifier) -> Unit = { style, touchHeight, rowModifier ->
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = rowModifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f, fill = false)
-            ) {
-                PlayerControl(
-                    onClick = onBackPressed,
-                    idleBackground = ControlIdle,
-                    modifier = topBarFocus.size(48.dp).testTag("player_back_button")
-                ) { color ->
-                    Icon(AppIcons.ArrowBack, contentDescription = "Back", tint = color, modifier = Modifier.size(26.dp))
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Text(
-                    text = title,
-                    color = TextIdle,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("player_title")
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (subtitleTracks.isNotEmpty()) {
-                    PillControl(
-                        icon = AppIcons.Subtitles,
-                        text = "Subtitles",
-                        onClick = onSubtitleClick,
-                        focusRequester = subtitleFocusRequester,
-                        modifier = topBarFocus.testTag("player_subtitle_button")
-                    )
-                }
-                if (AudioTrackHelper.shouldShowSelector(audioTracks)) {
-                    PillControl(
-                        icon = AppIcons.Audiotrack,
-                        text = "Audio",
-                        onClick = onAudioTrackClick,
-                        focusRequester = audioFocusRequester,
-                        modifier = topBarFocus.testTag("player_audio_button")
-                    )
-                }
-                if (onDetailsClick != null) {
-                    PillControl(
-                        icon = AppIcons.Info,
-                        text = "Details",
-                        onClick = onDetailsClick,
-                        modifier = topBarFocus.testTag("player_details_button")
-                    )
-                }
-            }
-        }
-
-        if (!isEnded) {
-            // Centre: back 10 s, play/pause, forward 10 s.
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(40.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PlayerControl(
-                    onClick = { onSeekRelative(-10000L) },
-                    idleBackground = ControlIdle,
-                    modifier = centreRowFocus.size(64.dp).testTag("player_rewind_button")
-                ) { color -> SeekIcon(forward = false, color = color) }
-
-                PlayerControl(
-                    onClick = onPlayPauseClick,
-                    idleBackground = ControlIdle,
-                    focusRequester = centreFocus,
-                    modifier = centreRowFocus.size(84.dp).testTag("player_play_pause_button")
-                ) { color ->
-                    Icon(
-                        if (isPlaying) AppIcons.Pause else AppIcons.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = color,
-                        modifier = Modifier.size(48.dp)
-                    )
-                }
-
-                PlayerControl(
-                    onClick = { onSeekRelative(10000L) },
-                    idleBackground = ControlIdle,
-                    modifier = centreRowFocus.size(64.dp).testTag("player_forward_button")
-                ) { color -> SeekIcon(forward = true, color = color) }
-            }
-        } else {
-            // End of the video: a manual choice (no countdown, no autoplay). The play/pause button that had the
-            // remote's focus is gone now, so the card takes it, or OK would reach nothing on the TV.
-            val endChoiceFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(Unit) {
-                kotlinx.coroutines.yield()
-                try {
-                    endChoiceFocusRequester.requestFocus()
-                } catch (_: IllegalStateException) {}
-            }
-            val hasNextEpisode = !nextEpisodeTitle.isNullOrEmpty()
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xF014171F))
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(text = "Video Finished", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-
-                if (hasNextEpisode) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(text = "Next up: $nextEpisodeTitle", color = Color(0xFF9AA0A6), fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(20.dp))
-                    PillControl(
-                        icon = AppIcons.SkipNext,
-                        text = "Next episode",
-                        onClick = onNextEpisodeClick,
-                        idleBackground = Accent,
-                        focusRequester = endChoiceFocusRequester,
-                        modifier = Modifier.testTag("player_next_episode_button")
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                PillControl(
-                    icon = if (onDetailsClick != null) AppIcons.Info else AppIcons.ArrowBack,
-                    text = if (onDetailsClick != null) "Details" else "Back",
-                    onClick = onDetailsClick ?: onBackPressed,
-                    focusRequester = if (hasNextEpisode) null else endChoiceFocusRequester,
-                    modifier = Modifier.testTag("player_return_to_details_button")
-                )
-            }
-        }
-
-        // Bottom: next episode, timeline, then Previous, Play/Pause and the times.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 20.dp)
-        ) {
-            // Next episode sits bottom-right, just above the timeline (the end-of-video card has its own).
-            if (showNextPill) {
-                PillControl(
-                    icon = AppIcons.SkipNext,
-                    text = "Next episode",
-                    onClick = onNextEpisodeClick,
-                    focusRequester = nextPillFocus,
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .focusProperties {
-                            up = centreFocus
-                            down = timelineFocus
-                        }
-                        .onFocusChanged { if (nextPillShown) nextPillFocused = it.isFocused }
-                        .testTag("player_next_episode_button")
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
+            Text(
+                PlaybackTimeUtils.formatTime(currentPositionMs),
+                style = style,
+                color = DcColors.Text1,
+                modifier = Modifier.widthIn(min = if (isTv) 46.dp else 0.dp).testTag("player_time_current")
+            )
             CinemaTimelineScrubber(
                 currentPositionMs = currentPositionMs,
                 durationMs = durationMs,
@@ -347,96 +255,196 @@ fun PlaybackOverlay(
                 onSeekTo = onSeekTo,
                 onSeekRelative = onSeekRelative,
                 modifier = Modifier
+                    .weight(1f)
+                    .height(touchHeight)
                     .focusRequester(timelineFocus)
                     .focusProperties {
-                        if (!isEnded) {
-                            up = aboveTimeline ?: centreFocus
-                            down = bottomPlayFocus
-                        } else if (hasPreviousEpisode) {
-                            down = previousFocus
+                        if (isTv) {
+                            up = skipIntroFocus ?: if (hasDetails) detailsFocus else FocusRequester.Cancel
+                            down = playFocus
                         }
                     }
                     .testTag("player_timeline_scrubber")
             )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Previous and Play/Pause under the timeline, bottom left, with the times beside them.
-            Row(
-                modifier = Modifier.fillMaxWidth().height(ControlsRowHeight),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Text(
+                "${PlaybackTimeUtils.formatTime(durationMs - currentPositionMs)} left",
+                style = style,
+                color = PlayerTextDim,
+                modifier = Modifier.testTag("player_time_left")
+            )
+        }
+    }
+    // Phone: Previous and Next as plain text buttons under the timeline, their labels in line with its ends.
+    val episodeButtons: @Composable () -> Unit = {
+        if (hasPreviousEpisode || hasNextEpisode) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (hasPreviousEpisode) {
-                    PlayerControl(
-                        onClick = onPreviousEpisodeClick,
-                        idleBackground = ControlIdle,
-                        focusRequester = previousFocus,
-                        modifier = Modifier
-                            .size(ControlsRowHeight)
-                            .focusProperties {
-                                up = timelineFocus
-                                down = FocusRequester.Cancel
-                                left = FocusRequester.Cancel
-                                right = if (isEnded) FocusRequester.Cancel else bottomPlayFocus
-                            }
-                            .onFocusChanged { if (previousShown) previousFocused = it.isFocused }
-                            .testTag("player_previous_episode_button")
-                    ) { color ->
-                        Icon(AppIcons.SkipPrevious, contentDescription = "Previous episode", tint = color, modifier = Modifier.size(28.dp))
-                    }
-                }
-                // At the end of the video Play does nothing (the end card offers the choices), so it steps aside.
-                if (!isEnded) {
-                    PlayerControl(
-                        onClick = onPlayPauseClick,
-                        idleBackground = ControlIdle,
-                        focusRequester = bottomPlayFocus,
-                        modifier = Modifier
-                            .size(ControlsRowHeight)
-                            .focusProperties {
-                                up = timelineFocus
-                                down = FocusRequester.Cancel
-                                left = if (hasPreviousEpisode) previousFocus else FocusRequester.Cancel
-                                right = FocusRequester.Cancel
-                            }
-                            .testTag("player_bottom_play_pause_button")
-                    ) { color ->
-                        Icon(
-                            if (isPlaying) AppIcons.Pause else AppIcons.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = color,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-                    Text(
-                        text = PlaybackTimeUtils.formatTime(currentPositionMs),
-                        color = Color(0xFFE3E7EF),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.testTag("player_time_current")
+                    PlayerPill(
+                        AppIcons.SkipPrevious, "Previous", onPreviousEpisodeClick, DcTheme.type.label, idle = Color.Transparent,
+                        modifier = previousHandOver.offset(x = (-17).dp).testTag("player_previous_episode_button")
                     )
-                    Text(text = " / ", color = Color(0xFF9AA0AC), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        text = PlaybackTimeUtils.formatTime(durationMs),
-                        color = Color(0xFF9AA0AC),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.testTag("player_time_duration")
+                } else {
+                    Spacer(Modifier)
+                }
+                if (hasNextEpisode) {
+                    PlayerPill(
+                        AppIcons.SkipNext, "Next episode", onNextEpisodeClick, DcTheme.type.label, idle = Color.Transparent,
+                        modifier = nextHandOver.offset(x = 21.dp).testTag("player_next_episode_button")
                     )
+                }
+            }
+        }
+    }
+    val backArrow: @Composable () -> Unit = { PlayerBackButton(onBackPressed) }
+
+    Box(modifier = modifier.fillMaxSize().testTag("playback_overlay_container")) {
+        when (layout) {
+            PlayerLayout.TV -> {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(330.dp).background(
+                        Brush.verticalGradient(0f to scrim(0f), .38f to scrim(.55f), .72f to scrim(.88f), 1f to scrim(.96f))
+                    )
+                )
+                if (hasDetails) CornerShade(Modifier.align(Alignment.TopEnd).size(460.dp, 200.dp), top = true)
+                TitleLines(
+                    title, eyebrow = DcTheme.type.body.copy(lineHeight = 22.sp, fontWeight = FontWeight.Medium), titleStyle = DcTheme.type.headline,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 48.dp, end = 300.dp, bottom = 172.dp)
+                )
+                timeline(
+                    DcTheme.type.body.copy(fontWeight = FontWeight.Medium), 36.dp,
+                    Modifier.align(Alignment.BottomCenter).padding(start = 48.dp, end = 48.dp, bottom = 120.dp)
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 40.dp).height(60.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasPreviousEpisode) {
+                        PlayerControl(
+                            onClick = onPreviousEpisodeClick,
+                            name = "Previous episode",
+                            modifier = buttonFocus.then(previousHandOver).size(48.dp).testTag("player_previous_episode_button")
+                        ) { Icon(AppIcons.SkipPrevious, "Previous episode", tint = Color.White, modifier = Modifier.size(28.dp)) }
+                    }
+                    playbackButtons(48.dp, 28.dp, 60.dp, 34.dp, true)
+                    if (hasNextEpisode) {
+                        PlayerControl(
+                            onClick = onNextEpisodeClick,
+                            name = "Next episode",
+                            modifier = buttonFocus.then(nextHandOver).size(48.dp).testTag("player_next_episode_button")
+                        ) { Icon(AppIcons.SkipNext, "Next episode", tint = Color.White, modifier = Modifier.size(28.dp)) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    menuButtons(MenuButtonLook.TV, setOf(PlayerMenuKind.SUBTITLES, PlayerMenuKind.AUDIO))
+                }
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 48.dp)) {
+                    menuButtons(MenuButtonLook.TV, setOf(PlayerMenuKind.DETAILS))
+                }
+            }
+
+            PlayerLayout.LANDSCAPE -> {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(0f to scrim(.8f), .36f to scrim(.12f), .52f to scrim(.12f), 1f to scrim(.92f))
+                    )
+                )
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 36.dp, end = 36.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    backArrow()
+                    TitleLines(title, eyebrow = DcTheme.type.caption, titleStyle = DcTheme.type.title.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
+                    menuButtons(MenuButtonLook.PILL, PlayerMenuKind.entries.toSet())
+                }
+                Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(36.dp), Alignment.CenterVertically) {
+                    playbackButtons(60.dp, 32.dp, 78.dp, 44.dp, false)
+                }
+                Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 46.dp, end = 46.dp, bottom = 10.dp)) {
+                    timeline(TimeStyle, 40.dp, Modifier)
+                    episodeButtons()
+                }
+            }
+
+            PlayerLayout.PORTRAIT -> {
+                val halfPicture = portraitHalfPicture()
+                Box(Modifier.align(Alignment.Center).fillMaxWidth().height(halfPicture * 2).background(scrim(.28f)))
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 12.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    backArrow()
+                    Spacer(Modifier.weight(1f))
+                    menuButtons(MenuButtonLook.ICON_OVER_LABEL, PlayerMenuKind.entries.toSet())
+                }
+                Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(30.dp), Alignment.CenterVertically) {
+                    playbackButtons(52.dp, 32.dp, 72.dp, 44.dp, false)
+                }
+                Column(
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = (LocalConfiguration.current.screenHeightDp / 2).dp + halfPicture + 20.dp, start = 20.dp, end = 20.dp)
+                ) {
+                    TitleLines(title, eyebrow = DcTheme.type.body, titleStyle = DcTheme.type.headline, modifier = Modifier)
+                    timeline(TimeStyle, 40.dp, Modifier.padding(top = 10.dp))
+                    episodeButtons()
                 }
             }
         }
     }
 }
 
+private val TimeStyle = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+
+/** "Series · S1 E2" over the title. */
+@Composable
+private fun TitleLines(title: PlayerTitle, eyebrow: TextStyle, titleStyle: TextStyle, modifier: Modifier) {
+    Column(modifier) {
+        title.eyebrow?.let {
+            Text(it, style = eyebrow, color = PlayerTextDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("player_eyebrow"))
+        }
+        Text(title.title, style = titleStyle, color = DcColors.Text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("player_title"))
+    }
+}
+
+/** A soft dark corner behind a button that sits on the bare picture. */
+@Composable
+internal fun BoxScope.CornerShade(modifier: Modifier, top: Boolean) {
+    Canvas(modifier) {
+        val corner = Offset(size.width, if (top) 0f else size.height)
+        drawRect(Brush.radialGradient(listOf(scrim(.62f), scrim(0f)), center = corner, radius = size.height))
+    }
+}
+
+@Composable
+internal fun PlayerBackButton(onClick: () -> Unit) {
+    PlayerControl(onClick = onClick, idle = Color.Transparent, modifier = Modifier.size(48.dp).testTag("player_back_button")) {
+        Icon(AppIcons.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
 /**
- * Milestone O: "Skip intro", bottom left just above the timeline (the same place with or without the controls; the
- * Next episode pill is on the right, Previous and Play/Pause are under the timeline), shown during the intro. On the TV it takes the remote's focus when it appears
- * ([takeFocusOnShow]), so OK skips straight away, as on Netflix. When it disappears while focused, focus moves to
- * [focusAfterHiding] (play/pause) if the controls are showing, so OK never reaches nothing (the F-32 lesson).
+ * Hands the focus to [target] when the control this goes on is no longer [shown] but had it. Compose reports the
+ * control as unfocused while removing it, before the effect runs, so that last report is ignored.
+ */
+@Composable
+private fun rememberFocusHandOver(shown: Boolean, target: FocusRequester): Modifier {
+    val stillShown by rememberUpdatedState(shown)
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(shown) {
+        if (!shown && focused) {
+            focused = false
+            kotlinx.coroutines.yield()
+            runCatching { target.requestFocus() }
+        }
+    }
+    return Modifier.onFocusChanged { if (stillShown) focused = it.isFocused }
+}
+
+/**
+ * Milestone O: "Skip intro" at the bottom right, shown during the intro. On the TV it takes the remote's focus when it
+ * appears ([takeFocusOnShow]), so OK skips straight away, as on Netflix. When it disappears while focused, focus moves
+ * to [focusAfterHiding] (play/pause) if the controls are showing, so OK never reaches nothing (the F-32 lesson).
  */
 @Composable
 fun SkipIntroButton(
@@ -447,6 +455,33 @@ fun SkipIntroButton(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester = remember { FocusRequester() },
     takeFocusOnShow: Boolean = false
+) = PictureButton("Skip intro", "player_skip_intro_button", visible, controlsVisible, focusAfterHiding, onClick, modifier, focusRequester, takeFocusOnShow)
+
+/** FEAT-018: "Next episode" in the same place and with the same focus rules, over the credits while the controls are hidden. */
+@Composable
+fun NextEpisodePromptButton(
+    visible: Boolean,
+    controlsVisible: Boolean,
+    focusAfterHiding: FocusRequester,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    takeFocusOnShow: Boolean = false
+) = PictureButton(
+    "Next episode", "player_next_episode_prompt", visible, controlsVisible, focusAfterHiding, onClick, modifier,
+    remember { FocusRequester() }, takeFocusOnShow
+)
+
+@Composable
+private fun PictureButton(
+    text: String,
+    testTag: String,
+    visible: Boolean,
+    controlsVisible: Boolean,
+    focusAfterHiding: FocusRequester,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    focusRequester: FocusRequester,
+    takeFocusOnShow: Boolean
 ) {
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
@@ -466,23 +501,19 @@ fun SkipIntroButton(
         }
     }
     if (!visible) return
-    PillControl(
+    PlayerPill(
         icon = AppIcons.SkipNext,
-        text = "Skip intro",
+        text = text,
         onClick = onClick,
-        // Darker than the other pills: it also shows over a bright picture, without the controls' gradient.
-        idleBackground = Color(0xCC14171F),
+        style = if (DcTheme.formFactor.isTv) DcTheme.type.rowTitle.copy(fontWeight = FontWeight.SemiBold) else DcTheme.type.label,
         focusRequester = focusRequester,
         modifier = modifier
-            .navigationBarsPadding()
-            // Level with the Next episode pill: above the timeline, the bottom row and the overlay's padding.
-            .padding(start = 28.dp, bottom = AboveTimelineBottom)
             .onFocusChanged { focused = it.isFocused }
-            .testTag("player_skip_intro_button")
+            .testTag(testTag)
     )
 }
 
-/** Thin red timeline; thicker with a thumb while focused (TV) or dragged (phone). Left/right seek 10 s on TV. */
+/** The timeline; thicker with a white-ringed thumb and the time above it while focused (TV) or dragged. Left/right seek 10 s. */
 @Composable
 fun CinemaTimelineScrubber(
     currentPositionMs: Long,
@@ -502,13 +533,12 @@ fun CinemaTimelineScrubber(
     val displayProgress = if (isDragging) dragFraction else currentProgress
 
     val active = isFocused || isDragging
-    val trackHeight by animateDpAsState(if (active) 8.dp else 4.dp, label = "trackHeight")
-    val thumbSize = if (active) 18.dp else 12.dp
+    val trackHeight by animateDpAsState(if (active) 8.dp else if (DcTheme.formFactor.isTv) 5.dp else 4.dp, label = "trackHeight")
+    val thumbSize = if (active) 20.dp else 14.dp
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
             .focusable(interactionSource = interactionSource)
             .onKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {
@@ -571,56 +601,97 @@ fun CinemaTimelineScrubber(
             val width = size.width
             val height = size.height
             val cornerRadius = CornerRadius(height / 2f, height / 2f)
-            drawRoundRect(color = Color(0x40FFFFFF), size = Size(width, height), cornerRadius = cornerRadius)
+            drawRoundRect(color = Color.White.copy(alpha = .30f), size = Size(width, height), cornerRadius = cornerRadius)
             if (bufferedProgress > 0f) {
                 val bufferedWidth = (bufferedProgress * width).coerceIn(0f, width)
-                drawRoundRect(color = Color(0x66FFFFFF), size = Size(bufferedWidth, height), cornerRadius = cornerRadius)
+                drawRoundRect(color = Color.White.copy(alpha = .34f), size = Size(bufferedWidth, height), cornerRadius = cornerRadius)
             }
             val activeWidth = (displayProgress * width).coerceIn(0f, width)
-            drawRoundRect(color = Accent, size = Size(activeWidth, height), cornerRadius = cornerRadius)
+            drawRoundRect(color = DcColors.Brand, size = Size(activeWidth, height), cornerRadius = cornerRadius)
         }
 
-        val thumbOffsetX = with(LocalDensity.current) {
-            val thumbPx = displayProgress.coerceIn(0f, 1f) * totalWidthPx
-            (thumbPx - (thumbSize.toPx() / 2f)).coerceAtLeast(0f).toDp()
-        }
+        val thumbCentre = with(LocalDensity.current) { (displayProgress.coerceIn(0f, 1f) * totalWidthPx).toDp() }
         Box(
             modifier = Modifier
-                .offset(x = thumbOffsetX)
+                .offset(x = thumbCentre - thumbSize / 2)
                 .size(thumbSize)
                 .clip(CircleShape)
-                .background(Accent)
-                .border(width = if (isFocused) 3.dp else 0.dp, color = Color.White, shape = CircleShape)
+                .background(DcColors.Brand)
+                .border(width = if (active) 3.dp else 0.dp, color = if (active) Color.White else Color.Transparent, shape = CircleShape)
         )
+        if (active) {
+            Text(
+                PlaybackTimeUtils.formatTime(if (isDragging) PlaybackTimeUtils.calculateSeekFromProgress(dragFraction, durationMs) else currentPositionMs),
+                style = if (DcTheme.formFactor.isTv) DcTheme.type.title.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold) else DcTheme.type.label,
+                color = DcColors.Ink,
+                modifier = Modifier
+                    .size(0.dp)
+                    .offset(x = thumbCentre, y = (-32).dp)
+                    .wrapContentSize(unbounded = true)
+                    .background(DcColors.Text1, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clearAndSetSemantics { }
+            )
+        }
+    }
+}
+
+internal enum class MenuButtonLook { TV, PILL, ICON_OVER_LABEL }
+
+/** Subtitles, Audio or Details: opens its menu, which points at it ([anchor]). */
+@Composable
+private fun MenuButton(
+    icon: ImageVector,
+    text: String,
+    look: MenuButtonLook,
+    isOpen: Boolean,
+    anchor: PlayerMenuAnchor,
+    onClick: () -> Unit,
+    modifier: Modifier
+) {
+    val anchored = modifier.then(anchor.positionModifier())
+    val idle = when {
+        isOpen -> if (look == MenuButtonLook.TV) ControlOpenTv else DcColors.Text1
+        look == MenuButtonLook.ICON_OVER_LABEL -> Color.Transparent
+        else -> ControlIdle
+    }
+    val content = if (isOpen && look != MenuButtonLook.TV) DcColors.Ink else Color.White
+    if (look == MenuButtonLook.ICON_OVER_LABEL) {
+        PlayerControl(onClick, anchored.size(64.dp, 56.dp), idle = idle, content = content, cornerRadius = DcTokens.Radius.CARD.dp, focusRequester = anchor.focus) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(24.dp))
+                Text(text, style = DcTheme.type.caption.copy(fontWeight = FontWeight.Medium), color = content, maxLines = 1)
+            }
+        }
+    } else {
+        PlayerPill(icon, text, onClick, DcTheme.type.label, idle = idle, content = content, focusRequester = anchor.focus, modifier = anchored)
     }
 }
 
 /**
- * One player control: [idleBackground] normally, white with dark content when focused by the remote, slightly
- * larger. OK/Enter on the remote clicks it (same key handling as before L.5, checked on the TV in E.5).
+ * One player control over the picture: [idle] at rest; focused by the remote it turns slate with a white edge, or
+ * brighter red when [primary]. OK clicks it on key down (checked on the TV in E.5). [name] shows under it while focused.
  */
 @Composable
-private fun PlayerControl(
+internal fun PlayerControl(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = CircleShape,
-    idleBackground: Color = Color.Transparent,
+    idle: Color = ControlIdle,
+    content: Color = Color.White,
+    primary: Boolean = false,
+    cornerRadius: Dp = DcTokens.Radius.PILL.dp,
     focusRequester: FocusRequester? = null,
-    content: @Composable (contentColor: Color) -> Unit
+    name: String? = null,
+    body: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (isFocused) 1.1f else 1f, label = "focusScale")
-    val localFocusRequester = focusRequester ?: remember { FocusRequester() }
-
+    val colors = if (primary) DcControlColors(DcColors.Brand, Color.White, DcColors.Brand, Color.White) else DcControlColors(idle, content, idle, content)
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(if (isFocused) Color.White else idleBackground)
+            .dcFocusIndication(
+                interactionSource,
+                DcFocusIndication(colors, cornerRadius, focusedScale = 1.05f, style = if (primary) DcFocusStyle.BrandPrimary else DcFocusStyle.ElevatedControl)
+            )
             .onKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown &&
                     (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
@@ -629,55 +700,66 @@ private fun PlayerControl(
                     true
                 } else false
             }
-            .focusRequester(localFocusRequester)
-            .focusable(interactionSource = interactionSource)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        content(if (isFocused) OnFocused else Color.White)
+        body()
+        if (name != null) FocusedName(name, interactionSource)
     }
 }
 
-/** Rounded control with an icon and a short label (Subtitles, Audio, Details, Next episode). */
+/** The focused button's name under it (TV); the button's own icon already says it to screen readers. */
 @Composable
-private fun PillControl(
+private fun BoxScope.FocusedName(name: String, interactionSource: MutableInteractionSource) {
+    val focused by interactionSource.collectIsFocusedAsState()
+    if (!focused) return
+    Text(
+        name,
+        style = DcTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+        color = DcColors.Text1,
+        maxLines = 1,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .size(0.dp)
+            .offset(y = 20.dp)
+            .wrapContentSize(unbounded = true)
+            .clearAndSetSemantics { }
+    )
+}
+
+/** Rounded control with an icon and a short label. */
+@Composable
+internal fun PlayerPill(
     icon: ImageVector,
     text: String,
     onClick: () -> Unit,
+    style: TextStyle,
     modifier: Modifier = Modifier,
-    idleBackground: Color = PillIdle,
+    idle: Color = ControlIdle,
+    content: Color = Color.White,
     focusRequester: FocusRequester? = null
 ) {
-    PlayerControl(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        idleBackground = idleBackground,
-        focusRequester = focusRequester,
-        modifier = modifier
-    ) { color ->
+    PlayerControl(onClick = onClick, idle = idle, content = content, focusRequester = focusRequester, modifier = modifier.height(48.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 14.dp, end = 18.dp, top = 10.dp, bottom = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 17.dp, end = 21.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = text, color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(if (DcTheme.formFactor.isTv) 24.dp else 22.dp))
+            Text(text, style = style, color = content, maxLines = 1)
         }
     }
 }
 
 /** The Material replay arrow (mirrored for forward) with "10" inside. */
 @Composable
-private fun SeekIcon(forward: Boolean, color: Color, size: Dp = 38.dp) {
+private fun SeekIcon(forward: Boolean, size: Dp) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size)) {
         Icon(
             AppIcons.Replay,
             contentDescription = if (forward) "Forward 10 seconds" else "Back 10 seconds",
-            tint = color,
+            tint = Color.White,
             modifier = Modifier
                 .size(size)
                 .graphicsLayer { if (forward) scaleX = -1f }
@@ -685,7 +767,7 @@ private fun SeekIcon(forward: Boolean, color: Color, size: Dp = 38.dp) {
         // The arrow's circle is centred a little below the middle of the 24×24 icon (y = 13).
         Text(
             text = "10",
-            color = color,
+            color = Color.White,
             fontSize = (size.value * 0.28f).sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.offset(y = size / 24)

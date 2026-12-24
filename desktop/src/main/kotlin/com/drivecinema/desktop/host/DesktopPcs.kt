@@ -17,7 +17,15 @@ import kotlinx.coroutines.withContext
 import java.net.InetAddress
 
 /** A paired PC as the desktop screen shows it. */
-data class PcEntry(val hostId: String, val name: String, val homeAddress: String?, val vpnAddress: String?, val status: String?)
+data class PcEntry(
+    val hostId: String,
+    val name: String,
+    val homeAddress: String?,
+    val vpnAddress: String?,
+    val status: String? = null,
+    /** Null until it was checked. */
+    val isReachable: Boolean? = null
+)
 
 data class PcsState(
     val pcs: List<PcEntry> = emptyList(),
@@ -39,11 +47,14 @@ class DesktopPcs(
     private val discover: () -> List<DiscoveredHost> = { HostDiscoveryClient.discover() },
     /** Tests use a random port; the real PCs always use the default. */
     private val pairingPort: () -> Int = { com.drivecinema.app.core.host.HostProtocol.PAIRING_PORT },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Looks up the titles a PC brought (BUG-035). */
+    private val afterSync: suspend () -> Unit = {}
 ) {
     private val _state = MutableStateFlow(PcsState())
     val state: StateFlow<PcsState> = _state.asStateFlow()
-    private val statuses = mutableMapOf<String, String>()
+    /** What the last check found, by host: the words and whether the PC answered. */
+    private val statuses = mutableMapOf<String, Pair<String, Boolean>>()
 
     init {
         refreshRows()
@@ -52,12 +63,13 @@ class DesktopPcs(
     /** Re-reads every paired PC's folders (at sign-in, on "Check PCs now", after pairing). */
     fun syncAll() = scope.launch {
         val results = withContext(ioDispatcher) { runCatching { hosts.syncAll() }.getOrDefault(emptyList()) }
-        results.filterNot { it.removedByPc }.forEach { statuses[it.hostId] = describe(it) }
+        results.filterNot { it.removedByPc }.forEach { statuses[it.hostId] = describe(it) to (it.reachableAt != null) }
         results.filter { it.removedByPc }.forEach { removed ->
             statuses.remove(removed.hostId)
             _state.update { it.copy(message = "${removed.hostName} removed this computer. Pair again to play its films.") }
         }
         refreshRows()
+        if (results.any { it.videosFound > 0 }) withContext(ioDispatcher) { afterSync() }
     }
 
     fun search() {
@@ -68,7 +80,7 @@ class DesktopPcs(
             _state.update {
                 it.copy(
                     discovered = found, isSearching = false,
-                    message = if (found.isEmpty()) "No other PC found. Is sharing on there? You can also type its address." else null
+                    message = if (found.isEmpty()) "No other PC found. Is Stream on for a folder there? You can also type its address." else null
                 )
             }
         }
@@ -112,15 +124,18 @@ class DesktopPcs(
     private fun describe(result: HostSyncResult): String {
         val host = hosts.hosts().firstOrNull { it.pairing.hostId == result.hostId }
         return when {
-            result.reachableAt == null -> "Not reachable (off, or away from home without the VPN)"
-            result.reachableAt == host?.vpnAddress -> "Connected through the VPN · ${result.videosFound} videos"
-            else -> "Connected at home · ${result.videosFound} videos"
+            result.reachableAt == null -> "Not reachable. Is it on, with DriveCinema open?"
+            result.reachableAt == host?.vpnAddress -> "Reachable over Tailscale · ${result.videosFound} videos"
+            else -> "Reachable at home · ${result.videosFound} videos"
         }
     }
 
     private fun refreshRows() {
         _state.update { state ->
-            state.copy(pcs = hosts.hosts().map { PcEntry(it.pairing.hostId, it.pairing.hostName, it.homeAddress, it.vpnAddress, statuses[it.pairing.hostId]) })
+            state.copy(pcs = hosts.hosts().map {
+                val status = statuses[it.pairing.hostId]
+                PcEntry(it.pairing.hostId, it.pairing.hostName, it.homeAddress, it.vpnAddress, status?.first, status?.second)
+            })
         }
     }
 }

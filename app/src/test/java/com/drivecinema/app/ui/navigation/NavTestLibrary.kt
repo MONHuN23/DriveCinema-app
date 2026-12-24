@@ -8,7 +8,6 @@ import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.ui.details.DetailsViewModel
 import com.drivecinema.app.ui.mobile.home.MobileHomeUiState
-import com.drivecinema.app.ui.search.SearchViewModel
 import com.drivecinema.app.ui.settings.PcsActions
 import com.drivecinema.app.ui.settings.SettingsActions
 import com.drivecinema.app.ui.settings.SettingsUiState
@@ -16,6 +15,7 @@ import com.drivecinema.app.ui.setup.SetupActions
 import com.drivecinema.app.ui.setup.SetupUiState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import java.lang.reflect.Proxy
 
@@ -38,38 +38,34 @@ object NavTestLibrary {
         return object : MediaDao by unused {
             override fun getAllMoviesFlow(): Flow<List<MediaItemEntity>> = flowOf(movies)
             override fun getAllSeriesFlow(): Flow<List<SeriesEntity>> = flowOf(series)
-            override fun searchMoviesFlow(query: String): Flow<List<MediaItemEntity>> =
-                flowOf(movies.filter { it.title.contains(query, ignoreCase = true) })
-            override fun searchSeriesFlow(query: String): Flow<List<SeriesEntity>> =
-                flowOf(series.filter { it.title.contains(query, ignoreCase = true) })
             override suspend fun getMediaItemById(id: String): MediaItemEntity? = movies.find { it.id == id }
             override suspend fun getSeriesById(id: String): SeriesEntity? = series.find { it.id == id }
             override suspend fun getEpisodesForSeries(seriesId: String): List<MediaItemEntity> = emptyList()
         }
     }
 
-    fun homeState() = MutableStateFlow(MobileHomeUiState(movies = movies, series = series))
+    val home = MobileHomeUiState(movies = movies, series = series)
 
     /** The app's screens as [AppNavDisplay] shows them, with [navigator]'s back stack. */
     @Composable
     fun Screens(
         navigator: AppNavigator,
         isTv: Boolean,
-        searchViewModel: SearchViewModel,
         newDetailsViewModel: () -> DetailsViewModel = { DetailsViewModel(mediaDao()) },
         setup: SetupUiState = remember { SetupUiState() },
         setupActions: SetupActions = remember { setupActions(navigator) },
         settings: SettingsUiState = remember { SettingsUiState() },
         settingsActions: SettingsActions = remember { settingsActions(navigator) },
-        pcsActions: PcsActions = remember { pcsActions(navigator) }
+        pcsActions: PcsActions = remember { pcsActions(navigator) },
+        homeState: StateFlow<MobileHomeUiState> = remember { MutableStateFlow(home) },
+        actions: LibraryActions = remember { LibraryActions(play = { _, _, _ -> }, pairTv = {}) }
     ) {
         AppNavDisplay(
             navigator = navigator,
             isTv = isTv,
-            homeState = remember { homeState() },
-            searchViewModel = searchViewModel,
+            homeState = homeState,
             newDetailsViewModel = newDetailsViewModel,
-            actions = LibraryActions(play = { _, _, _ -> }, pairTv = {}),
+            actions = actions,
             setup = setup,
             setupActions = setupActions,
             settings = settings,
@@ -95,8 +91,8 @@ object NavTestLibrary {
     )
 
     fun setupActions(navigator: AppNavigator, cancelLibrarySwitch: () -> Unit = {}) = SetupActions(
-        signIn = {}, pair = {}, openGuide = { navigator.open(Screen.SetupGuide) },
-        openHelpTopic = { navigator.open(Screen.HelpTopic(it)) }, chooseFolder = {}, reloadFolders = {},
+        signIn = {}, startPairing = {}, stopPairing = {}, popularPosters = { emptyList() }, openGuide = { navigator.open(Screen.SetupGuide) },
+        openHelpTopic = { navigator.open(Screen.HelpTopic(it)) }, chooseFolder = {}, lookInside = { null }, reloadFolders = {},
         signOut = {}, cancelLibrarySwitch = cancelLibrarySwitch, currentFolderId = { null },
         confirmSameTitle = { _, _ -> }, keepSeparate = {}, back = { navigator.back() }
     )

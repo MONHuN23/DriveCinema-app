@@ -1,9 +1,14 @@
 package com.drivecinema.desktop.ui
 
+import com.drivecinema.app.core.database.entity.ImportQueueEntity
 import com.drivecinema.app.core.database.entity.ImportState
+import com.drivecinema.app.core.metadata.MediaInfoFormat
 import com.drivecinema.app.ui.design.DcStatusKind
+import com.drivecinema.desktop.host.PairedDevice
+import com.drivecinema.desktop.local.LibraryFolder
+import com.drivecinema.desktop.local.LocalFolderStatus
+import java.io.File
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -23,32 +28,41 @@ fun middleEllipsis(text: String, maxChars: Int): String {
     return text.take(head) + "…" + text.takeLast(keep - head)
 }
 
-private val dayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
-private val dayMonthYear = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+private val dayMonth = DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH)
+private val dayMonthYear = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
 private val time = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
 
-/** "today", "yesterday", "21 Oct", or "21 Oct 2025" in another year (design §5: "Paired 21 Oct"). */
+/** "today", "yesterday", "on 21 October", or "on 21 October 2025" in another year. */
 fun friendlyDay(epochMillis: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
     val day = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     return when {
         day == today -> "today"
         day == today.minusDays(1) -> "yesterday"
-        day.year == today.year -> day.format(dayMonth)
-        else -> day.format(dayMonthYear)
+        day.year == today.year -> "on " + day.format(dayMonth)
+        else -> "on " + day.format(dayMonthYear)
     }
 }
 
-/** "today 12:49", "yesterday 09:03", "27 Oct, 12:49" (design §5: "last used 27 Oct, 12:49"). */
+/** "today at 12:49", "yesterday at 09:03", "on 27 October": the time only while it still helps. */
 fun friendlyDateTime(epochMillis: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
     val day = friendlyDay(epochMillis, now, zone)
-    val clock = Instant.ofEpochMilli(epochMillis).atZone(zone).format(time)
-    return if (day == "today" || day == "yesterday") "$day $clock" else "$day, $clock"
+    return if (day.startsWith("on ")) day else "$day at ${Instant.ofEpochMilli(epochMillis).atZone(zone).format(time)}"
 }
 
-/** "Paired 21 Oct · last used today 12:49" for a device paired with this computer. */
+/** "Last seen today at 12:49", or when it was paired if it hasn't connected since. */
 fun pairedDeviceLine(pairedAt: Long, lastSeenAt: Long?, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String =
-    "Paired ${friendlyDay(pairedAt, now, zone)}" + (lastSeenAt?.let { " · last used ${friendlyDateTime(it, now, zone)}" } ?: "")
+    if (lastSeenAt != null) "Last seen ${friendlyDateTime(lastSeenAt, now, zone)}" else "Paired ${friendlyDay(pairedAt, now, zone)}"
+
+private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+
+/** "96 films, 118 series. Updated today at 10:08." */
+fun librarySummary(films: Int, series: Int, updatedAt: Long?, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String =
+    "${count(films, "film", "films")}, ${count(series, "series", "series")}." + (updatedAt?.let { " Updated ${friendlyDateTime(it, now, zone)}." } ?: "")
+
+/** The account menu's shorter line: "214 titles · Updated 10:08". */
+fun libraryMenuLine(titles: Int, updatedAt: Long?, zone: ZoneId = ZoneId.systemDefault()): String =
+    listOfNotNull(count(titles, "title", "titles"), updatedAt?.let { "Updated ${Instant.ofEpochMilli(it).atZone(zone).format(time)}" }).joinToString(" · ")
 
 /** What a paired device is, for its icon. */
 enum class DeviceKind { PHONE, TV, PC }
@@ -73,34 +87,76 @@ fun deviceKind(name: String): DeviceKind {
     }
 }
 
-/** An import queue row's state chip (design §5). */
-fun importChip(state: ImportState): Pair<String, DcStatusKind> = when (state) {
+/** An import queue row's state chip, or null while its text says it all ([queueDetails]). */
+fun importChip(state: ImportState): Pair<String, DcStatusKind>? = when (state) {
+    ImportState.UPLOADING, ImportState.SKIPPED -> null
     ImportState.QUEUED -> "Waiting" to DcStatusKind.Neutral
-    ImportState.UPLOADING -> "Uploading" to DcStatusKind.Brand
-    ImportState.DONE -> "Done" to DcStatusKind.Success
+    ImportState.DONE -> "Uploaded" to DcStatusKind.Success
     ImportState.NEEDS_REVIEW -> "Needs review" to DcStatusKind.Warning
     ImportState.FAILED -> "Failed" to DcStatusKind.Warning
     ImportState.CANCELLED -> "Cancelled" to DcStatusKind.Neutral
-    ImportState.SKIPPED -> "Not uploaded" to DcStatusKind.Neutral
 }
 
-/** The one thing a queue row offers, as before: stop it, try it again, or upload a file that was already there. */
-enum class ImportRowAction(val label: String) { CANCEL("Cancel"), RETRY("Retry"), UPLOAD("Upload") }
+/** The one thing a queue row offers. */
+enum class ImportRowAction(val label: String) { CANCEL("Cancel"), RETRY("Retry"), REVIEW("Review") }
 
 fun importRowAction(state: ImportState): ImportRowAction? = when (state) {
     ImportState.QUEUED, ImportState.UPLOADING -> ImportRowAction.CANCEL
-    ImportState.FAILED, ImportState.CANCELLED, ImportState.NEEDS_REVIEW -> ImportRowAction.RETRY
-    ImportState.SKIPPED -> ImportRowAction.UPLOAD
-    ImportState.DONE -> null
+    ImportState.FAILED, ImportState.CANCELLED -> ImportRowAction.RETRY
+    ImportState.NEEDS_REVIEW -> ImportRowAction.REVIEW
+    ImportState.SKIPPED, ImportState.DONE -> null
 }
 
-/** The import watcher's chip: what it is doing now. */
-fun watcherChip(isRunning: Boolean, pausedByUser: Boolean, stoppedReason: String?): Pair<String, DcStatusKind> = when {
-    stoppedReason != null -> "Stopped" to DcStatusKind.Warning
-    pausedByUser -> "Paused" to DcStatusKind.Neutral
-    isRunning -> "Watching" to DcStatusKind.Success
-    else -> "Not running" to DcStatusKind.Neutral
+/** What happened to a queue row's file, or null. */
+fun queueDetails(entry: ImportQueueEntity): String? = entry.message?.takeIf { it.isNotEmpty() }
+
+/** The local file's name when it gets another one on Drive (FEAT-029), or null. */
+fun originalName(entry: ImportQueueEntity): String? = File(entry.localPath).name.takeIf { it != entry.fileName }
+
+/** A recognised file by its title, "Dune (2021)"; any other by its file name. */
+fun libraryTitle(entry: ImportQueueEntity): String = if (originalName(entry) == null) entry.fileName else entry.fileName.substringBeforeLast('.')
+
+/** "14.7 of 47.3 GB", with both units while they differ. */
+fun uploadedOf(entry: ImportQueueEntity): String {
+    val total = MediaInfoFormat.sizeLabel(entry.sizeBytes).orEmpty()
+    val done = MediaInfoFormat.sizeLabel(entry.bytesUploaded) ?: "0 MB"
+    return if (done.substringAfterLast(' ') == total.substringAfterLast(' ')) "${done.substringBeforeLast(' ')} of $total" else "$done of $total"
 }
+
+/** What else is in the queue: "2 waiting, 1 failed"; null when that is nothing, or only what is done. */
+fun queueLine(states: List<ImportState>): String? = listOf(
+    ImportState.QUEUED to "waiting", ImportState.NEEDS_REVIEW to "to review", ImportState.FAILED to "failed", ImportState.CANCELLED to "cancelled"
+).mapNotNull { (state, word) -> states.count { it == state }.takeIf { it > 0 }?.let { "$it $word" } }.joinToString(", ").ifEmpty { null }
+
+private fun videos(status: LocalFolderStatus): List<String> {
+    val episodes = (status.videoCount ?: 0) - status.filmCount
+    return listOfNotNull(count(status.filmCount, "film", "films").takeIf { status.filmCount > 0 }, count(episodes, "episode", "episodes").takeIf { episodes > 0 })
+}
+
+/** A folder card's line: "1 film", "2 films · 95 episodes", "Not connected · uploads wait". */
+fun foundText(folder: LibraryFolder, status: LocalFolderStatus?, isScanning: Boolean): String = when {
+    status?.isAvailable == false -> if (folder.upload) "Not connected · uploads wait" else "Not connected"
+    status?.videoCount == null -> if (isScanning) "Looking for videos…" else "Not read yet"
+    status.videoCount == 0 -> "No videos"
+    else -> videos(status).joinToString(" · ")
+}
+
+/** "95 episodes are already here", asked when Upload is switched on. */
+fun existingTitle(status: LocalFolderStatus?): String = when (status?.videoCount) {
+    null -> "Some videos may already be here"
+    1 -> "${videos(status).single()} is already here"
+    else -> "${videos(status).joinToString(" and ")} are already here"
+}
+
+/** "TV" while it is the only one; the device's own name tells several apart. */
+fun deviceLabel(device: PairedDevice, all: List<PairedDevice>): String {
+    val kind = deviceKind(device.name)
+    return if (all.count { deviceKind(it.name) == kind } > 1) device.name else when (kind) { DeviceKind.TV -> "TV"; DeviceKind.PHONE -> "Phone"; DeviceKind.PC -> "PC" }
+}
+
+/** The account menu's note on Folders: "2 left" while uploads run or wait, or null. */
+fun importLeft(states: List<ImportState>): String? =
+    states.count { it == ImportState.UPLOADING || it == ImportState.QUEUED }.takeIf { it > 0 }?.let { "$it left" }
 
 /** The last folder of [path] ("Season 01" of "D:\Series\Show\Season 01"), the folder row's title. */
 fun folderName(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }

@@ -61,10 +61,10 @@ class PlaybackResolverTest {
         source("d1", "d1", SourceKind.DRIVE)
         source("content://x/d1", "d1", SourceKind.LOCAL)
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity("d1", 5_000L, 100_000L, lastWatchedAt = 1L))
-        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("content://x/d1", 9_000L, 100_000L, lastWatchedAt = 2L))
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("content://x/d1", 19_000L, 100_000L, lastWatchedAt = 2L))
 
         assertEquals(
-            ResolvedPlayback.Playable(PlaybackSource.Local("content://x/d1"), 9_000L),
+            ResolvedPlayback.Playable(PlaybackSource.Local("content://x/d1"), 19_000L),
             resolver.resolve("d1", requestedStartMs = 5_000L)
         )
     }
@@ -77,5 +77,19 @@ class PlaybackResolverTest {
 
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity("d1", 99_000L, 100_000L, isCompleted = true))
         assertEquals(ResolvedPlayback.Playable(PlaybackSource.Drive("d1"), 0L), resolver.resolve("d1", 3_000L))
+    }
+
+    /** BUG-015: the first seconds don't count as a resume point, and finishing one copy finishes the title. */
+    @Test
+    fun aFewSecondsOrACopyFinishedLaterStartFromTheBeginning() = runBlocking {
+        item("d1")
+        source("d1", "d1", SourceKind.DRIVE)
+        source("content://x/d1", "d1", SourceKind.LOCAL)
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("content://x/d1", 9_999L, 2_000_000L, lastWatchedAt = 1L))
+        assertEquals(ResolvedPlayback.Playable(PlaybackSource.Local("content://x/d1"), 0L), resolver.resolve("d1", 5_000L))
+
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("content://x/d1", 1_200_000L, 2_000_000L, lastWatchedAt = 1L))
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("d1", 1_990_000L, 2_000_000L, isCompleted = true, lastWatchedAt = 2L))
+        assertEquals(ResolvedPlayback.Playable(PlaybackSource.Local("content://x/d1"), 0L), resolver.resolve("d1"))
     }
 }

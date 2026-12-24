@@ -11,7 +11,6 @@
 -keep class androidx.room.** { *; }
 -keep class * extends androidx.room.RoomDatabase { <init>(); *; }
 -keep class com.drivecinema.app.core.database.**_Impl { *; }
--keep class com.drivecinema.app.core.database.entities.** { *; }
 -dontwarn androidx.room.paging.**
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao class * { *; }
@@ -36,7 +35,6 @@
 
 # Android Keystore & Security
 -keep class android.security.keystore.** { *; }
--keep class androidx.security.crypto.** { *; }
 
 # Kotlinx Serialization
 -keepclassmembers class * {

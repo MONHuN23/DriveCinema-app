@@ -3,12 +3,14 @@ package com.drivecinema.app.ui.naming
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -30,14 +32,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.drivecinema.app.core.metadata.FolderCheck
 import com.drivecinema.app.core.metadata.FolderCheck.FileResult
+import com.drivecinema.app.core.metadata.TmdbEpisode
 import com.drivecinema.app.core.naming.NamingCheckFilter
 import com.drivecinema.app.core.naming.NamingCheckRow
-import com.drivecinema.app.core.naming.NamingCheckSeason
 import com.drivecinema.app.core.naming.NamingCheckState
 import com.drivecinema.app.core.naming.NamingTexts
 import com.drivecinema.app.theme.DcColors
@@ -51,6 +56,7 @@ import com.drivecinema.app.ui.design.DcFocusRoom
 import com.drivecinema.app.ui.design.DcFocusRoomScrolling
 import com.drivecinema.app.ui.design.DcTokens
 import com.drivecinema.app.ui.design.DcTopBar
+import com.drivecinema.app.ui.design.DcPill
 import com.drivecinema.app.ui.icons.AppIcons
 
 /** What the Naming check's buttons do ([com.drivecinema.app.core.naming.NamingCheckModel]'s calls). */
@@ -66,10 +72,10 @@ class NamingCheckActions(
 )
 
 /**
- * Task R.2: a series page's Naming check, on the phone and the TV (design R.0 §3): the files the app can't place,
- * then TMDB's seasons with each file (recognised, or the problem and the name to use) and the missing episodes,
- * greyed, with their names. All / Problems / Missing filter the rows. Read-only, no badge (Task R.6). The TV is
- * view-only: no copy and no episode picking; every row takes the focus, the filter starts focused.
+ * A series page's Naming check on the phone and the TV (design R.0 §3, FEAT-011): the files that need a new name first,
+ * each with the reason and the name to use, then TMDB's seasons with every file and the missing episodes. All /
+ * Problems / Missing filter it. Read-only, no badge (Task R.6). The TV is view-only: no copy and no episode picking;
+ * every row takes the focus, the filter starts focused.
  */
 @Composable
 fun NamingCheckScreen(
@@ -77,16 +83,21 @@ fun NamingCheckScreen(
     state: NamingCheckState,
     actions: NamingCheckActions,
     isTv: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** The series' own poster, until the check has found the show. */
+    posterPath: String? = null
 ) {
-    val pad = if (isTv) 48.dp else 16.dp
     val firstFocus = remember { FocusRequester() }
     var pickingFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val ready = state as? NamingCheckState.Ready
+    val poster = ready?.report?.show?.posterPath ?: posterPath
+    val files = ready?.let { NamingTexts.filesOnDrive(it.report.files.size) }
 
     if (isTv) {
         val key = when (state) {
             is NamingCheckState.Ready -> "ready"
             is NamingCheckState.Failed -> "failed"
+            NamingCheckState.LocalSeries -> "local"
             else -> null
         }
         LaunchedEffect(key) {
@@ -96,58 +107,34 @@ fun NamingCheckScreen(
                 withFrameNanos { }
             }
         }
-    }
-
-    Column(modifier = modifier.fillMaxSize().background(DcColors.Canvas)) {
-        if (isTv) {
-            Column(Modifier.padding(start = pad, end = pad, top = 34.dp, bottom = 6.dp)) {
-                Text(NamingTexts.CHECK_TITLE, style = DcTheme.type.headline, color = DcColors.Text1)
-                Text(seriesTitle, style = DcTheme.type.body, color = DcColors.Text2)
+        Row(modifier.fillMaxSize().background(DcColors.Canvas).padding(start = 48.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Column(Modifier.width(180.dp).padding(top = 34.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                NamingPoster(poster, 160.dp, Modifier.padding(bottom = 6.dp))
+                Text(seriesTitle, style = DcTheme.type.title.copy(fontSize = 20.sp), color = DcColors.Text1, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                files?.let { Text(it, style = DcTheme.type.body, color = DcColors.Text2) }
             }
-        } else {
+            DcFocusRoomScrolling {
+                CheckList(state, actions, firstFocus, PaddingValues(start = DcFocusRoom, end = 48.dp, top = 30.dp, bottom = 32.dp), onPick = {}) {
+                    Text(NamingTexts.CHECK_TITLE, style = DcTheme.type.headline, color = DcColors.Text1, modifier = Modifier.semantics { heading() })
+                }
+            }
+        }
+    } else {
+        Column(modifier.fillMaxSize().background(DcColors.Canvas)) {
             DcTopBar(NamingTexts.CHECK_TITLE, onBack = actions.back)
-        }
-        DcFocusRoomScrolling {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().testTag("naming_check_list"),
-                contentPadding = PaddingValues(start = pad, end = pad, top = if (isTv) DcFocusRoom else 4.dp, bottom = 32.dp)
-            ) {
-                if (!isTv) {
-                    item(key = "series") { Text(seriesTitle, style = DcTheme.type.title, color = DcColors.Text1, modifier = Modifier.padding(bottom = 6.dp)) }
-                }
-                when (state) {
-                    NamingCheckState.Loading -> item(key = "loading") { NamingLoading(NamingTexts.LOADING) }
-                    NamingCheckState.NoTmdb -> item(key = "noTmdb") { DcBanner(NamingTexts.NEEDS_TMDB, kind = DcBannerKind.Warning) }
-                    NamingCheckState.LocalSeries -> item(key = "local") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            DcBanner(NamingTexts.LOCAL_SERIES, modifier = Modifier.testTag("naming_check_local"))
-                            DcButton(
-                                NamingTexts.HELPER_TITLE,
-                                onClick = actions.openHelper,
-                                kind = DcButtonKind.Secondary,
-                                modifier = Modifier.focusRequester(firstFocus)
-                            )
-                        }
+            CheckList(state, actions, firstFocus, PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp), onPick = { pickingFor = it }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    NamingPoster(poster, 56.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(seriesTitle, style = DcTheme.type.title, color = DcColors.Text1)
+                        val line = listOfNotNull(ready?.report?.show?.year?.toString(), files).joinToString(" · ")
+                        if (line.isNotEmpty()) Text(line, style = DcTheme.type.body, color = DcColors.Text2)
                     }
-                    is NamingCheckState.Failed -> item(key = "failed") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            DcBanner(if (state.drive) NamingTexts.DRIVE_FAILED else NamingTexts.TMDB_FAILED, kind = DcBannerKind.Error)
-                            DcButton(
-                                NamingTexts.RETRY,
-                                onClick = actions.retry,
-                                kind = DcButtonKind.Secondary,
-                                icon = AppIcons.Refresh,
-                                modifier = Modifier.focusRequester(firstFocus).testTag("naming_check_retry")
-                            )
-                        }
-                    }
-                    is NamingCheckState.Ready -> readyItems(state, actions, isTv, firstFocus, onPick = { pickingFor = it })
                 }
             }
         }
     }
 
-    val ready = state as? NamingCheckState.Ready
     val file = pickingFor?.let { id -> ready?.report?.files?.firstOrNull { it.file.fileId == id } }
     if (!isTv && ready != null && file != null) {
         PickEpisodeDialog(
@@ -163,32 +150,70 @@ fun NamingCheckScreen(
     }
 }
 
+@Composable
+private fun CheckList(
+    state: NamingCheckState,
+    actions: NamingCheckActions,
+    firstFocus: FocusRequester,
+    padding: PaddingValues,
+    onPick: (String) -> Unit,
+    head: @Composable () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("naming_check_list"),
+        contentPadding = padding,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item(key = "head") { head() }
+        when (state) {
+            NamingCheckState.Loading -> item(key = "loading") { NamingLoading() }
+            NamingCheckState.NoTmdb -> item(key = "noTmdb") { DcBanner(NamingTexts.NEEDS_TMDB, kind = DcBannerKind.Warning) }
+            NamingCheckState.LocalSeries -> item(key = "local") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DcBanner(NamingTexts.LOCAL_SERIES, modifier = Modifier.testTag("naming_check_local"))
+                    DcButton(
+                        NamingTexts.HELPER_TITLE,
+                        onClick = actions.openHelper,
+                        kind = DcButtonKind.Secondary,
+                        modifier = Modifier.focusRequester(firstFocus)
+                    )
+                }
+            }
+            is NamingCheckState.Failed -> item(key = "failed") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DcBanner(if (state.drive) NamingTexts.DRIVE_FAILED else NamingTexts.TMDB_FAILED, kind = DcBannerKind.Error)
+                    DcButton(
+                        NamingTexts.RETRY,
+                        onClick = actions.retry,
+                        kind = DcButtonKind.Secondary,
+                        icon = AppIcons.Refresh,
+                        modifier = Modifier.focusRequester(firstFocus).testTag("naming_check_retry")
+                    )
+                }
+            }
+            is NamingCheckState.Ready -> readyItems(state, actions, firstFocus, onPick)
+        }
+    }
+}
+
 private fun LazyListScope.readyItems(
     ready: NamingCheckState.Ready,
     actions: NamingCheckActions,
-    isTv: Boolean,
     firstFocus: FocusRequester,
     onPick: (String) -> Unit
 ) {
     val report = ready.report
-    item(key = "intro") {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(max = 760.dp).padding(bottom = 6.dp)) {
-            Text(NamingTexts.CHECK_INTRO, style = DcTheme.type.body, color = DcColors.Text2)
-            NamingName(NamingTexts.seriesFolderPath(report.listing.seriesFolderName))
+    item(key = "filter") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(vertical = 6.dp)) {
             if (report.show == null) DcBanner(NamingTexts.noShow(report.listing.seriesFolderName), kind = DcBannerKind.Warning)
-            NamingChips(
+            NamingChoice(
                 options = NamingCheckFilter.entries,
                 selected = ready.filter,
-                label = {
-                    when (it) {
-                        NamingCheckFilter.ALL -> NamingTexts.ALL
-                        NamingCheckFilter.PROBLEMS -> NamingTexts.problems(ready.problemCount)
-                        NamingCheckFilter.MISSING -> NamingTexts.missing(ready.missingCount)
-                    }
-                },
+                label = { NamingTexts.filterLabel(it, ready) },
                 onSelect = actions.setFilter,
+                tagPrefix = "naming_filter",
                 modifier = Modifier.focusRequester(firstFocus),
-                tagPrefix = "naming_filter"
+                height = if (DcTheme.formFactor.isTv) 40.dp else 44.dp
             )
         }
     }
@@ -196,20 +221,32 @@ private fun LazyListScope.readyItems(
         ready.filter == NamingCheckFilter.PROBLEMS && ready.problemCount == 0 -> item(key = "noProblems") { NamingNote(NamingTexts.NO_PROBLEMS) }
         ready.filter == NamingCheckFilter.MISSING && ready.missingCount == 0 -> item(key = "noMissing") { NamingNote(NamingTexts.NOTHING_MISSING) }
     }
-    if (ready.filter != NamingCheckFilter.MISSING && ready.unplaced.isNotEmpty()) {
-        item(key = "unplacedTitle") {
-            Text(NamingTexts.UNPLACED, style = DcTheme.type.title, color = DcColors.Text1, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+    if (ready.filter != NamingCheckFilter.MISSING && ready.problemCount > 0) {
+        item(key = "fix") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(NamingTexts.FIX_FIRST, style = DcTheme.type.title, color = DcColors.Text1, modifier = Modifier.semantics { heading() })
+                Text(NamingTexts.FIX_HELP, style = DcTheme.type.body, color = DcColors.Text2)
+            }
         }
-        items(ready.unplaced, key = { "file_${it.file.fileId}" }) { result -> FileRow(ready, result, actions, isTv, onPick) }
+        items(report.problems, key = { "problem_${it.file.fileId}" }) { ProblemRow(ready, it, actions.copy, onPick) }
+        val renames = NamingTexts.renameList(ready)
+        if (renames.isNotEmpty()) {
+            item(key = "copyRenames") {
+                if (!DcTheme.formFactor.isTv) {
+                    CopyPill(renames, actions.copy, Modifier.fillMaxWidth(), label = NamingTexts.COPY_NEW_NAMES, what = "all new names", white = false)
+                }
+            }
+        }
     }
+    if (ready.filter == NamingCheckFilter.PROBLEMS) return
     for (season in ready.seasons) {
         val rows = season.rows(ready.filter)
         // Filtered: only the seasons with something to show.
-        if (ready.filter != NamingCheckFilter.ALL && rows.isEmpty()) continue
+        if (ready.filter == NamingCheckFilter.MISSING && rows.isEmpty()) continue
         item(key = "season_${season.season}") {
             SeasonHeader(
                 title = season.title,
-                supporting = seasonSummary(season),
+                supporting = NamingTexts.seasonSummary(season),
                 isOpen = season.isOpen,
                 onToggle = { actions.toggleSeason(season.season) },
                 modifier = Modifier.testTag("naming_check_season_${season.season}")
@@ -217,29 +254,10 @@ private fun LazyListScope.readyItems(
         }
         if (!season.isOpen) continue
         when {
-            season.isLoading -> item(key = "loading_${season.season}") { NamingLoading(NamingTexts.LOADING) }
+            season.isLoading -> item(key = "loading_${season.season}") { NamingLoading() }
             season.failed -> item(key = "failed_${season.season}") { DcBanner(NamingTexts.TMDB_FAILED, kind = DcBannerKind.Error) }
         }
-        items(rows, key = { rowKey(season.season, it) }) { row ->
-            when (row) {
-                is NamingCheckRow.File -> FileRow(ready, row.result, actions, isTv, onPick)
-                is NamingCheckRow.Missing -> NamingRow(
-                    modifier = Modifier.testTag("naming_missing_${season.season}_${row.missing.episode.episodeNumber}"),
-                    trailing = if (isTv) null else ({ CopyButton(row.missing.suggestion.fileName) { actions.copy(row.missing.suggestion.fileName) } })
-                ) {
-                    NamingLine(NamingTexts.episodeLine(row.missing.episode), dimmed = true)
-                    NamingNote(NamingTexts.MISSING_STATUS)
-                    NamingName(NamingTexts.missingLine(row.missing), dimmed = true)
-                }
-                is NamingCheckRow.Suggested -> NamingRow(
-                    trailing = if (isTv || !row.row.readsBack) null else ({ CopyButton(row.row.fileName) { actions.copy(row.row.fileName) } })
-                ) {
-                    NamingLine(NamingTexts.episodeLine(row.row.episode), dimmed = true)
-                    if (row.row.readsBack) NamingName("${row.row.seasonFolder}/${row.row.fileName}", dimmed = true)
-                    else NamingNote(NamingTexts.CANT_READ, warning = true)
-                }
-            }
-        }
+        items(rows, key = { rowKey(season.season, it) }) { CheckRow(it, actions.copy, Modifier.testTag("naming_${rowKey(season.season, it)}")) }
     }
 }
 
@@ -249,52 +267,88 @@ private fun rowKey(season: Int, row: NamingCheckRow): String = when (row) {
     is NamingCheckRow.Suggested -> "suggested_${season}_${row.row.episode.episodeNumber}"
 }
 
-/** "3 files · 4 missing", or "24 episodes, none on Drive". */
-private fun seasonSummary(season: NamingCheckSeason): String {
-    if (!season.hasFiles) return NamingTexts.noneOnDrive(season.episodeCount)
-    val files = season.rows.count { it is NamingCheckRow.File }
-    val missing = season.rows.count { it is NamingCheckRow.Missing }
-    return listOfNotNull(
-        if (files == 1) "1 file" else "$files files",
-        missing.takeIf { it > 0 }?.let { "$it missing" }
-    ).joinToString(" · ")
-}
-
-/** One file: recognised (its episode), or the problem, why, and the name to use. */
+/** A file to rename: why, its name now, and the name to use, or the question which episode it is (asked on the phone). */
 @Composable
-private fun FileRow(
-    ready: NamingCheckState.Ready,
-    result: FileResult,
-    actions: NamingCheckActions,
-    isTv: Boolean,
-    onPick: (String) -> Unit
-) {
+private fun ProblemRow(ready: NamingCheckState.Ready, result: FileResult, copy: (String) -> Unit, onPick: (String) -> Unit) {
+    val isTv = DcTheme.formFactor.isTv
     val suggestion = ready.suggestionFor(result)
-    val matched = result is FileResult.Matched
-    NamingRow(
-        modifier = Modifier.testTag("naming_file_${result.file.fileId}"),
-        leading = {
-            if (matched) StatusIcon(AppIcons.CheckCircle, DcColors.Success, NamingTexts.status(result))
-            else StatusIcon(AppIcons.Warning, DcColors.Warning, NamingTexts.status(result))
-        },
-        trailing = if (isTv || suggestion == null) null else ({ CopyButton(suggestion.fileName) { actions.copy(suggestion.fileName) } })
-    ) {
-        when (result) {
-            is FileResult.Matched -> NamingLine(NamingTexts.episodeLine(result.episode))
-            else -> NamingLine(NamingTexts.status(result))
+    val id = result.file.fileId
+    val tag = Modifier.testTag("naming_problem_$id")
+    val texts: @Composable ColumnScope.() -> Unit = {
+        Text(NamingTexts.reason(result).orEmpty(), style = DcTheme.type.rowTitle, color = DcColors.Text1)
+        Text(NamingTexts.filePath(result.file), style = DcTheme.type.body, color = DcColors.Text2)
+        if (suggestion != null) {
+            val (label, name) = NamingTexts.newName(suggestion, result.file)
+            Text(label, style = DcTheme.type.caption, color = DcColors.Warning, modifier = Modifier.padding(top = 8.dp))
+            NamingName(name, style = DcTheme.type.rowTitle.copy(fontSize = if (isTv) 20.sp else 17.sp, lineHeight = 24.sp))
+        } else if (isTv && ready.canPick(result)) {
+            NamingNote(NamingTexts.TV_PICK, Modifier.padding(top = 4.dp))
         }
-        NamingName(NamingTexts.filePath(result.file))
-        NamingTexts.reason(result)?.let { NamingNote(it) }
-        suggestion?.let { Text(NamingTexts.suggestionLine(it, result.file), style = DcTheme.type.caption, color = DcColors.Text1) }
-        if (!isTv && ready.canPick(result)) {
-            DcButton(
+    }
+    if (isTv) {
+        NamingRow(tag, container = DcColors.Surface1, leading = { StatusIcon(AppIcons.Warning, DcColors.Warning, null) }, content = texts)
+        return
+    }
+    NamingCard(modifier = tag) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatusIcon(AppIcons.Warning, DcColors.Warning, null)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), content = texts)
+        }
+        if (suggestion != null) CopyPill(suggestion.fileName, copy, Modifier.fillMaxWidth().padding(top = 14.dp), white = false)
+        if (ready.canPick(result)) {
+            DcPill(
                 if (suggestion == null) NamingTexts.PICK_EPISODE else NamingTexts.CHANGE_PICK,
-                onClick = { onPick(result.file.fileId) },
-                kind = DcButtonKind.Tertiary,
-                small = true,
-                modifier = Modifier.testTag("naming_pick_${result.file.fileId}")
+                onClick = { onPick(id) },
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp).testTag("naming_pick_$id")
             )
         }
+    }
+}
+
+/** One episode: its file and how the app reads it, or the name a missing one should have. */
+@Composable
+private fun CheckRow(row: NamingCheckRow, copy: (String) -> Unit, modifier: Modifier) {
+    val isTv = DcTheme.formFactor.isTv
+    val episode: TmdbEpisode?
+    val name: String?
+    var copyName: String? = null
+    var status = NamingTexts.MISSING_STATUS
+    when (row) {
+        is NamingCheckRow.File -> {
+            episode = when (val result = row.result) {
+                is FileResult.Matched -> result.episode
+                is FileResult.Duplicate -> result.episode
+                is FileResult.SeasonMismatch -> result.readAs
+                is FileResult.NotRecognised -> null
+            }
+            name = row.result.file.name
+            status = if (row.isProblem) NamingTexts.NEEDS_NAME else NamingTexts.status(row.result)
+        }
+        is NamingCheckRow.Missing -> {
+            episode = row.missing.episode
+            name = row.missing.suggestion.fileName
+            copyName = name
+        }
+        is NamingCheckRow.Suggested -> {
+            episode = row.row.episode
+            name = row.row.fileName.takeIf { row.row.readsBack }
+            copyName = name
+        }
+    }
+    NamingRow(
+        modifier = modifier,
+        leading = {
+            when {
+                row.isMissing -> StatusIcon(AppIcons.CloudUpload, DcColors.Text3, null)
+                row.isProblem -> StatusIcon(AppIcons.Warning, DcColors.Warning, null)
+                else -> StatusIcon(AppIcons.CheckCircle, DcColors.Success, null)
+            }
+        },
+        trailing = if (isTv || copyName == null) null else ({ CopyIcon(copyName, copy) })
+    ) {
+        episode?.let { Text(NamingTexts.numberedEpisode(it), style = DcTheme.type.body, color = DcColors.Text1) }
+        if (name != null) NamingName(name) else NamingNote(NamingTexts.CANT_READ, warning = true)
+        NamingNote(status, warning = row.isProblem)
     }
 }
 

@@ -99,7 +99,7 @@ class TvHelpFocusTest {
     @Test
     fun rightEntersTheTopicAndTheRemoteMovesBlockByBlock() {
         val folders = SetupGuideContent.topic(GuidePlatform.TV, SetupGuideContent.FOLDERS)!!
-        val blocks = 1 + folders.steps.size + folders.tips.size    // the overview, then each step and tip
+        val blocks = 2 + folders.steps.size + folders.tips.size    // the overview, each step and tip, and the naming helper
         show(SetupGuideContent.FOLDERS)
 
         move(FocusDirection.Right)
@@ -153,7 +153,7 @@ class TvHelpFocusTest {
         rule.waitForIdle()
         move(FocusDirection.Right)
         val folders = SetupGuideContent.topic(GuidePlatform.TV, SetupGuideContent.FOLDERS)!!
-        repeat(1 + folders.steps.size + folders.tips.size) {
+        repeat(2 + folders.steps.size + folders.tips.size) {
             rule.onNode(isFocused()).assertFocusFitsVertically(rule.onNodeWithTag("tv_help_pane"), scale = 1f, what = "block $it")
             move(FocusDirection.Down)
         }

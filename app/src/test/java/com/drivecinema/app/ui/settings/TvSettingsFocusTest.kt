@@ -97,6 +97,7 @@ class TvSettingsFocusTest {
         move(FocusDirection.Down)
         category("Playback").assertIsFocused()
         row("skipIntro").assertExists()
+        row("previews").assertExists()
     }
 
     @Test

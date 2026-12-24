@@ -4,6 +4,7 @@ import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
+import com.drivecinema.app.core.skipintro.EpisodeSegments
 import com.drivecinema.app.core.skipintro.IntroDbClient
 import com.drivecinema.app.core.skipintro.SkipDbClient
 import com.drivecinema.app.core.skipintro.SkipIntroCache
@@ -70,7 +71,7 @@ class DesktopSkipIntroTest {
 
     @Test
     fun anEpisodeIsLookedUpByItsShowsTmdbId() = runBlocking {
-        assertNull(skipIntro().find("e2", 2_361_942))
+        assertEquals("asked, nothing known", EpisodeSegments(), skipIntro().find("e2", 2_361_942))
         assertEquals(listOf(201834), askedShows)
     }
 

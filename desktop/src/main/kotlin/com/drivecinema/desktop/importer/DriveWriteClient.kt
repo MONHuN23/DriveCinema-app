@@ -9,15 +9,17 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** A file or folder in a Drive folder listing. */
-data class DriveChild(val id: String, val name: String, val mimeType: String, val sizeBytes: Long?) {
+data class DriveChild(val id: String, val name: String, val mimeType: String, val sizeBytes: Long?, val durationMs: Long? = null, val md5: String? = null) {
     val isFolder: Boolean get() = mimeType == GoogleDriveGateway.FOLDER_MIME_TYPE
     fun asFolder() = DriveFolder(id, name, isFolder = isFolder, mimeType = mimeType)
 }
@@ -46,9 +48,10 @@ class DriveApiException(val httpCode: Int, val reason: String?, message: String)
 }
 
 /**
- * The only Drive calls that can change anything (Task I.1, scope decision A): list, create a folder, and the
- * resumable upload of a **new** file. There are deliberately no update, delete, trash, move or rename calls;
- * `DriveWriteClientTest` checks the methods and paths sent. The token goes only to Google over HTTPS
+ * The only Drive calls that can change anything (Task I.1, scope decision A): list, create a folder, the resumable
+ * upload of a **new** file, and a new name or folder for a file the user chose (FEAT-025). It also reads small parts of
+ * files ([readRange]) and the free space ([freeSpace]). There are deliberately no
+ * delete or trash calls; `DriveWriteClientTest` checks the methods and paths sent. The token goes only to Google over HTTPS
  * ([TokenRefreshInterceptor], report F-02).
  */
 class DriveWriteClient(
@@ -69,6 +72,20 @@ class DriveWriteClient(
     /** Folders and files directly in [parentId] (not trashed). */
     fun listChildren(parentId: String): List<DriveChild> = query("'${escape(parentId)}' in parents and trashed = false")
 
+    /**
+     * Bytes free for the signed-in account (IMP-010); null when it has no limit, or when [libraryRootId] is in a shared
+     * drive, which doesn't use the account's space.
+     */
+    fun freeSpace(libraryRootId: String): Long? {
+        val root = "$apiBase/files".toHttpUrl().newBuilder().addPathSegment(libraryRootId)
+            .addQueryParameter("fields", "driveId").addQueryParameter("supportsAllDrives", "true").build()
+        if (execute(Request.Builder().url(root).build()) { JSONObject(it.body!!.string()) }.has("driveId")) return null
+        val about = "$apiBase/about".toHttpUrl().newBuilder().addQueryParameter("fields", "storageQuota").build()
+        val quota = execute(Request.Builder().url(about).build()) { JSONObject(it.body!!.string()) }.optJSONObject("storageQuota")
+        val limit = quota?.optString("limit")?.toLongOrNull() ?: return null
+        return (limit - (quota.optString("usage").toLongOrNull() ?: 0L)).coerceAtLeast(0)
+    }
+
     /** Files named exactly [name] in [parentId], used to avoid uploading the same file twice. */
     fun findByName(parentId: String, name: String): List<DriveChild> =
         query("'${escape(parentId)}' in parents and name = '${escape(name)}' and trashed = false")
@@ -85,6 +102,41 @@ class DriveWriteClient(
         val request = Request.Builder().url(url).post(metadata.toString().toRequestBody(JSON)).build()
         val json = execute(request) { JSONObject(it.body!!.string()) }
         return DriveFolder(json.getString("id"), json.getString("name"))
+    }
+
+    /**
+     * Gives file [fileId] another name, another folder, or both (FEAT-025); its ID, content and sharing stay. Moving
+     * names both folders, since a file has one parent.
+     */
+    fun updateFile(fileId: String, newName: String? = null, addParentId: String? = null, removeParentId: String? = null) {
+        val url = "$apiBase/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("supportsAllDrives", "true")
+            .addQueryParameter("fields", "id,name,parents")
+            .apply {
+                addParentId?.let { addQueryParameter("addParents", it) }
+                removeParentId?.let { addQueryParameter("removeParents", it) }
+            }
+            .build()
+        val metadata = JSONObject().apply { newName?.let { put("name", it) } }
+        execute(Request.Builder().url(url).patch(metadata.toString().toRequestBody(JSON)).build()) { }
+    }
+
+    /** Up to [length] bytes of a file's content from [offset] (FEAT-026); never more, whatever Drive answers. */
+    fun readRange(fileId: String, offset: Long, length: Int): ByteArray {
+        val url = "$apiBase/files".toHttpUrl().newBuilder()
+            .addPathSegment(fileId)
+            .addQueryParameter("alt", "media")
+            .addQueryParameter("supportsAllDrives", "true")
+            .build()
+        val request = Request.Builder().url(url).header("Range", "bytes=$offset-${offset + length - 1}").build()
+        return execute(request) { response ->
+            // 200: the range was ignored, so this is the whole file from its start.
+            if (response.code != 206 && offset != 0L) throw IOException("Google Drive sent another part of the file.")
+            val source = response.body!!.source()
+            source.request(length.toLong())
+            source.buffer.readByteArray(minOf(length.toLong(), source.buffer.size))
+        }
     }
 
     /**
@@ -111,12 +163,12 @@ class DriveWriteClient(
         return location
     }
 
-    /** Sends [bytes] as the part of the file starting at [offset]. */
-    fun uploadChunk(sessionUri: String, bytes: ByteArray, offset: Long, totalBytes: Long): UploadStatus {
+    /** Sends [bytes] as the part of the file starting at [offset], at no more than [bytesPerSecond] (0: no limit). */
+    fun uploadChunk(sessionUri: String, bytes: ByteArray, offset: Long, totalBytes: Long, bytesPerSecond: Long = 0): UploadStatus {
         val end = offset + bytes.size - 1
         val request = Request.Builder().url(sessionUri)
             .header("Content-Range", "bytes $offset-$end/$totalBytes")
-            .put(bytes.toRequestBody(OCTET_STREAM))
+            .put(if (bytesPerSecond > 0) PacedBody(bytes, bytesPerSecond) else bytes.toRequestBody(OCTET_STREAM))
             .build()
         return uploadStatus(request)
     }
@@ -146,7 +198,7 @@ class DriveWriteClient(
         do {
             val url = "$apiBase/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", q)
-                .addQueryParameter("fields", "nextPageToken, files(id, name, mimeType, size)")
+                .addQueryParameter("fields", "nextPageToken, files(id, name, mimeType, size, md5Checksum, videoMediaMetadata(durationMillis))")
                 .addQueryParameter("supportsAllDrives", "true")
                 .addQueryParameter("includeItemsFromAllDrives", "true")
                 .addQueryParameter("pageSize", "1000")
@@ -160,7 +212,9 @@ class DriveWriteClient(
                     id = file.getString("id"),
                     name = file.getString("name"),
                     mimeType = file.optString("mimeType"),
-                    sizeBytes = file.optString("size").toLongOrNull()
+                    sizeBytes = file.optString("size").toLongOrNull(),
+                    durationMs = file.optJSONObject("videoMediaMetadata")?.optString("durationMillis")?.toLongOrNull(),
+                    md5 = file.optString("md5Checksum").ifEmpty { null }
                 )
             }
             pageToken = json.optString("nextPageToken").ifEmpty { null }
@@ -180,6 +234,26 @@ class DriveWriteClient(
             ?: error?.optString("status")?.ifEmpty { null }
         val message = error?.optString("message")?.ifEmpty { null } ?: "HTTP ${response.code}"
         return DriveApiException(response.code, reason, "Google Drive refused the request: $message")
+    }
+
+    /** Sent evenly in small pieces, so the rest of the line stays free all the time, not only between chunks. */
+    private class PacedBody(private val bytes: ByteArray, private val bytesPerSecond: Long) : RequestBody() {
+        override fun contentType() = OCTET_STREAM
+        override fun contentLength() = bytes.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            val start = System.nanoTime()
+            for (from in bytes.indices step PIECE) {
+                val end = minOf(from + PIECE, bytes.size)
+                sink.write(bytes, from, end - from)
+                sink.flush()
+                val aheadMs = end * 1000L / bytesPerSecond - (System.nanoTime() - start) / 1_000_000
+                if (aheadMs > 0) Thread.sleep(aheadMs)
+            }
+        }
+
+        private companion object {
+            const val PIECE = 64 * 1024
+        }
     }
 
     internal companion object {

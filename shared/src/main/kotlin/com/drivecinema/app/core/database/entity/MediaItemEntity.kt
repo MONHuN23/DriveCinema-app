@@ -36,6 +36,16 @@ data class MediaItemEntity(
     val genres: String? = null,
     val voteAverage: Double? = null,
     val voteCount: Int? = null,
+    /** TMDB's ISO 639-1 code ("ja"); null = not known yet (FEAT-001, schema v6). */
+    val originalLanguage: String? = null,
+    /** ISO 3166-1 codes, comma-separated ("US,JP"). */
+    val originCountry: String? = null,
+    /** "1999-03-31", for the release order within a collection (FEAT-017, schema v7). */
+    val releaseDate: String? = null,
+    /** The film's TMDB collection (`tmdb_collections`); null = in none, or not known yet. */
+    val collectionId: Int? = null,
+    /** The [tmdbId] whose `/movie/{id}` answer is stored here; another value, or null, means it has to be asked. */
+    val detailsTmdbId: Int? = null,
     val isDeleted: Boolean = false,
     val lastSyncedAt: Long = System.currentTimeMillis()
 )

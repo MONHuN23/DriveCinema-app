@@ -2,6 +2,7 @@ package com.drivecinema.app.ui.player
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.media3.common.C
@@ -123,14 +124,11 @@ class VideoTrackHelperTest {
     }
 
     @Test
-    fun bannerShowsMessageAndDismisses() {
+    fun theNoSoundNoticeSaysWhatCannotPlayAndCloses() {
         var dismissed = false
-        val message = VideoTrackHelper.unsupportedMessage("HEVC 10-bit HDR 2160p")
-        composeTestRule.setContent {
-            UnsupportedFormatBanner(message = message, onDismiss = { dismissed = true })
-        }
-        composeTestRule.onNodeWithText(message, substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Dismiss").performClick()
+        composeTestRule.setContent { NoSoundNotice("It can't play DTS. The video keeps playing.", onDismiss = { dismissed = true }) }
+        composeTestRule.onNodeWithText("It can't play DTS. The video keeps playing.").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_no_sound_dismiss").performClick()
         assertEquals(true, dismissed)
     }
 }

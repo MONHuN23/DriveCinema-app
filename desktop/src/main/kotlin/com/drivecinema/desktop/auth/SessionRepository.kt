@@ -17,7 +17,6 @@ class SessionRepository(
     private val store: CredentialStore,
     private val tokenClient: OAuthTokenClient
 ) {
-    val usesSystemKeyring: Boolean get() = store.isSystemKeyring
 
     /** The stored session, or null (nothing stored, or the store cannot be read). */
     fun restore(): DesktopSession? {

@@ -1,5 +1,6 @@
 package com.drivecinema.app.core.sync
 
+import com.drivecinema.app.core.database.DriveFileInfo
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse

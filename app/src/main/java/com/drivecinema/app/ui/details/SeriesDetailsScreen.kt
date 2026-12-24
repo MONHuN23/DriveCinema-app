@@ -1,9 +1,9 @@
 package com.drivecinema.app.ui.details
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,20 +12,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -36,27 +39,31 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.drivecinema.app.core.browse.TitleCard
+import com.drivecinema.app.core.browse.TitleRow
+import com.drivecinema.app.core.browse.ratingText
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DcTheme
 import com.drivecinema.app.ui.TmdbImages
 import com.drivecinema.app.ui.design.DcButton
 import com.drivecinema.app.ui.design.DcButtonKind
-import com.drivecinema.app.ui.design.DcControlColors
-import com.drivecinema.app.ui.design.DcFocusIndication
-import com.drivecinema.app.ui.design.DcIconButton
 import com.drivecinema.app.ui.design.DcTokens
 import com.drivecinema.app.ui.icons.AppIcons
+import com.drivecinema.app.ui.mobile.PhoneTitleActions
+import com.drivecinema.app.ui.mobile.PhoneTitleRow
+import com.drivecinema.app.ui.mobile.PhoneWatchBar
+import com.drivecinema.app.ui.player.PlaybackTimeUtils
 import com.drivecinema.app.ui.player.WatchState
 import com.drivecinema.app.ui.setup.SettingsLabels
 
 /**
- * A series' details on the phone (Task P.5, design §5): the backdrop, the poster over it with the title, one facts
- * line ("2012 · 3 seasons · [star] 7.2") and the genres as text; Play with today's labels; the overview; season tabs; the
- * season's episodes as borderless rows.
+ * A series' page on the phone (FEAT-015): its picture with the title on it, the overview, Play with the episode it
+ * starts, the seasons as tabs with their episodes, and "More Like This".
  */
 @Composable
 fun SeriesDetailsScreen(
@@ -66,10 +73,15 @@ fun SeriesDetailsScreen(
     onEpisodeClick: (EpisodeItem) -> Unit,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Milestone D: the phone's "Play on TV" for an episode; null hides it (TV, or no TV linked). */
+    related: List<TitleCard> = emptyList(),
+    /** What the cards under "More Like This" do. */
+    cardActions: PhoneTitleActions = PhoneTitleActions({}, {}),
+    /** Milestone D: "Play on TV" for an episode; null hides it (no TV linked). */
     onPlayOnTvClick: ((EpisodeItem) -> Unit)? = null,
-    /** Task R.2: the Naming check (this series' files against TMDB); null hides it. No badge yet (R.6). */
-    onNamingCheckClick: (() -> Unit)? = null
+    onPairTvClick: (() -> Unit)? = null,
+    /** Task R.2: the Naming check (this series' files against TMDB); null hides it. */
+    onNamingCheckClick: (() -> Unit)? = null,
+    lists: ListMenuActions? = null
 ) {
     val seasonEpisodes = state.episodes.filter { it.season == state.selectedSeason }
     val nextEpisode = state.nextEpisode
@@ -92,48 +104,34 @@ fun SeriesDetailsScreen(
     }
 
     Box(modifier = modifier.fillMaxSize().background(DcColors.Canvas)) {
-        LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
-            item(key = "backdrop", contentType = "backdrop") {
-                DetailsBackdrop(
-                    TmdbImages.detailsHeader(series.backdropPath, series.posterPath),
-                    contentDescription = series.title,
-                    modifier = Modifier.fillMaxWidth().height(PHONE_BACKDROP_HEIGHT)
-                )
-            }
+        LazyColumn(modifier = Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(bottom = 28.dp)) {
             item(key = "header", contentType = "header") {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PhoneTitleBlock(
-                        title = series.title,
-                        posterPath = series.posterPath,
-                        facts = facts(series.year?.toString(), seasonCountText(state.seasons.size), voteAverage = series.voteAverage),
-                        genres = genresText(series.genres)
-                    )
+                val facts = listOfNotNull(series.year?.toString(), seasonCountText(state.seasons.size), TitleCard(series = series).genres.firstOrNull())
+                PhoneDetailsHeader(
+                    TmdbImages.detailsHeader(series.backdropPath, series.posterPath), 340.dp, series.title,
+                    ratingText(series.voteAverage), facts.joinToString(" · ")
+                ) {
+                    series.overview?.takeIf { it.isNotEmpty() }?.let { FoldedOverview(it) }
                     if (nextEpisode != null && hasPlay) {
                         DcButton(
                             playEpisodeLabel(nextEpisode),
                             onClick = { onEpisodeClick(nextEpisode) },
                             icon = AppIcons.PlayArrow,
-                            modifier = Modifier.fillMaxWidth().focusRequester(playFocusRequester)
+                            modifier = Modifier.padding(top = 12.dp).fillMaxWidth().focusRequester(playFocusRequester).testTag("details_play")
                         )
-                        if (onPlayOnTvClick != null) {
-                            PlayOnTvButton(
-                                label = "Play S${nextEpisode.season}E${nextEpisode.episode} on TV",
-                                onClick = { onPlayOnTvClick(nextEpisode) }
+                    }
+                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (onPlayOnTvClick != null && nextEpisode != null && hasPlay) PlayOnTvButton({ onPlayOnTvClick(nextEpisode) }, Modifier.weight(1f))
+                        if (onNamingCheckClick != null) {
+                            DcButton(
+                                SettingsLabels.NAMING_CHECK,
+                                onClick = onNamingCheckClick,
+                                kind = DcButtonKind.Secondary,
+                                icon = AppIcons.InsertDriveFile,
+                                modifier = Modifier.weight(1f).testTag("details_naming_check")
                             )
                         }
-                    }
-                    series.overview?.takeIf { it.isNotEmpty() }?.let {
-                        Text(it, style = DcTheme.type.body, color = DcColors.Text2, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (onNamingCheckClick != null) {
-                        DcButton(
-                            SettingsLabels.NAMING_CHECK,
-                            onClick = onNamingCheckClick,
-                            kind = DcButtonKind.Secondary,
-                            icon = AppIcons.InsertDriveFile,
-                            small = true,
-                            modifier = Modifier.testTag("details_naming_check")
-                        )
+                        if (lists != null) PhoneListButton(lists)
                     }
                 }
             }
@@ -143,7 +141,7 @@ fun SeriesDetailsScreen(
                         state.seasons,
                         selected = state.selectedSeason,
                         onSelect = onSeasonSelect,
-                        modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+                        modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)
                     )
                 }
             }
@@ -156,112 +154,97 @@ fun SeriesDetailsScreen(
                     onPlayOnTvClick = onPlayOnTvClick?.takeIf { episode.isAvailable }?.let { send -> { send(episode) } }
                 )
             }
+            if (related.isNotEmpty()) item(key = "related") { PhoneTitleRow(TitleRow("related", "More Like This", related), cardActions) }
         }
-        DcIconButton(
-            AppIcons.ArrowBack,
-            contentDescription = "Back",
-            onClick = onBackClick,
-            onImage = true,
-            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)
+        PhoneDetailsBar(onBackClick, tvLinked = onPlayOnTvClick != null, onPairTvClick)
+    }
+}
+
+/** The overview's first [lines]; [more] shows the rest, when there is more. */
+@Composable
+internal fun FoldedOverview(text: String, modifier: Modifier = Modifier.padding(top = 10.dp), lines: Int = 2, more: String = "More", less: String = "Less") {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var isCut by remember(text) { mutableStateOf(false) }
+    Text(
+        text, style = phoneOverviewStyle(), color = DcColors.Text2, maxLines = if (open) Int.MAX_VALUE else lines, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!open) isCut = it.hasVisualOverflow }, modifier = modifier
+    )
+    if (isCut || open) {
+        Text(
+            if (open) less else more, style = DcTheme.type.label, color = DcColors.Text1,
+            modifier = Modifier.clickable(role = Role.Button) { open = !open }.padding(top = 12.dp, bottom = 12.dp, end = 16.dp).testTag("overview_more")
         )
     }
 }
 
-/** An episode row's focus look: no border or card (design §5); a light fill and the white ring when focused. */
-private val episodeRowColors = DcControlColors(
-    container = Color.Transparent,
-    content = DcColors.Text1,
-    focusedContainer = DcColors.Surface2,
-    focusedContent = DcColors.Text1
-)
-
 /**
- * One episode on the phone (borderless, design §5): the still with the watched check or the progress bar, "E3. Title"
- * on up to two lines, its facts ("21 min · 720p · [star] 7.8"), the time left, two lines of overview. An episode missing
- * on Drive can't be opened.
+ * One episode on the phone: the still, "2. Title", and "Watched", the time left or its length; the one being watched
+ * is on a lighter ground with a play mark. With a linked TV a long press offers "Play on TV".
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeRowItem(
     episode: EpisodeItem,
     fallbackBackdropPath: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Milestone D: a TV button at the end of the row (phone with a linked TV only). */
+    /** Milestone D: this episode on the linked TV; null without one. */
     onPlayOnTvClick: (() -> Unit)? = null
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
+    var menuOpen by remember { mutableStateOf(false) }
+    val watch = WatchState.of(episode.positionMs, episode.isCompleted)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .indication(
-                interactionSource,
-                DcFocusIndication(episodeRowColors, DcTokens.Radius.CARD.dp, focusedScale = 1f, recolorContent = false)
+            .clip(RoundedCornerShape(DcTokens.Radius.CARD.dp))
+            .background(if (watch == WatchState.IN_PROGRESS) DcColors.Surface2 else Color.Transparent)
+            .combinedClickable(
+                enabled = episode.isAvailable,
+                role = Role.Button,
+                onLongClickLabel = if (onPlayOnTvClick != null) "Play on TV" else null,
+                onLongClick = if (onPlayOnTvClick != null) { { menuOpen = true } } else null,
+                onClick = onClick
             )
-            .clickable(enabled = episode.isAvailable, interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        EpisodeStill(episode, fallbackBackdropPath, Modifier.size(width = 128.dp, height = 72.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(Modifier.size(132.dp, 74.dp).clip(RoundedCornerShape(DcTokens.Radius.CONTROL.dp)).background(DcColors.Surface2)) {
+            TmdbImages.wideCard(episode.stillPath ?: fallbackBackdropPath)?.let {
+                AsyncImage(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            if (watch == WatchState.IN_PROGRESS && episode.durationMs > 0) {
+                PhoneWatchBar(
+                    PlaybackTimeUtils.calculateProgress(episode.positionMs, episode.durationMs),
+                    Modifier.align(Alignment.BottomCenter).padding(8.dp), height = 4.dp, track = DcColors.Canvas.copy(alpha = 0.76f)
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
             Text(
-                episodeTitle(episode),
-                style = DcTheme.type.rowTitle,
-                color = when {
-                    !episode.isAvailable -> DcColors.Text3
-                    episode.isCompleted -> DcColors.Text2
-                    else -> DcColors.Text1
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                "${episode.episode}. ${episode.title.ifEmpty { "Episode ${episode.episode}" }}", style = DcTheme.type.rowTitle,
+                color = if (episode.isAvailable) DcColors.Text1 else DcColors.Text3, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
-            episodeFacts(episode)?.let {
-                FactsText(it, Modifier.testTag("episode_info_line"), style = DcTheme.type.caption)
-            }
-            if (episode.isAvailable && !episode.isCompleted) {
-                WatchState.label(episode.positionMs, episode.durationMs, episode.isCompleted)?.let {
-                    Text(it, style = DcTheme.type.caption, color = DcColors.Danger)
-                }
-            }
-            episode.overview?.takeIf { it.isNotEmpty() }?.let {
-                Text(it, style = DcTheme.type.caption, color = DcColors.Text3, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            if (!episode.isAvailable) {
-                Text("Missing on Drive", style = DcTheme.type.caption, color = DcColors.Danger)
-            }
-        }
-        if (onPlayOnTvClick != null) {
-            DcIconButton(AppIcons.Tv, contentDescription = "Play on TV", onClick = onPlayOnTvClick, modifier = Modifier.testTag("episode_play_on_tv"))
-        }
-    }
-}
-
-/**
- * An episode's still (Home's wide-card size, `TmdbImages.wideCard`), dimmed with a check when watched, "Unavailable"
- * when missing on Drive, a red progress bar when started.
- */
-@Composable
-internal fun EpisodeStill(episode: EpisodeItem, fallbackBackdropPath: String?, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.clip(RoundedCornerShape(DcTokens.Radius.CONTROL.dp)).background(DcColors.Surface2)) {
-        TmdbImages.wideCard(episode.stillPath ?: fallbackBackdropPath)?.let { url ->
-            AsyncImage(model = url, contentDescription = episode.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        }
-        if (!episode.isAvailable) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                Text("Unavailable", style = DcTheme.type.caption, color = DcColors.Text2)
-            }
-        } else if (episode.isCompleted) {
-            // Watched episodes are dimmed so the unwatched ones stand out (Milestone J.1); one marker only (L.5).
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                Icon(AppIcons.CheckCircle, contentDescription = "Watched", tint = Color.White, modifier = Modifier.size(28.dp))
+            val note = if (episode.isAvailable) WatchState.label(episode.positionMs, episode.durationMs, episode.isCompleted) ?: episode.info else "Missing on Drive"
+            note?.let { Text(it, style = DcTheme.type.body, color = DcColors.Text3, modifier = Modifier.padding(top = 2.dp).testTag("episode_info_line")) }
+            DropdownMenu(menuOpen, { menuOpen = false }, containerColor = DcColors.Surface3) {
+                DropdownMenuItem(
+                    text = { Text("Play on TV", style = DcTheme.type.body, color = DcColors.Text1) },
+                    leadingIcon = { Icon(AppIcons.Tv, contentDescription = null, tint = DcColors.Text1) },
+                    onClick = {
+                        menuOpen = false
+                        onPlayOnTvClick?.invoke()
+                    },
+                    modifier = Modifier.testTag("episode_play_on_tv")
+                )
             }
         }
-        if (episode.positionMs > 0 && !episode.isCompleted && episode.durationMs > 0) {
-            LinearProgressIndicator(
-                progress = { (episode.positionMs.toFloat() / episode.durationMs).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomCenter),
-                color = DcColors.Brand,
-                trackColor = Color.Black.copy(alpha = 0.6f)
-            )
+        when (watch) {
+            WatchState.WATCHED -> Icon(AppIcons.Check, contentDescription = null, tint = DcColors.Success, modifier = Modifier.padding(end = 6.dp).size(24.dp))
+            WatchState.IN_PROGRESS -> Box(Modifier.size(38.dp).background(DcColors.Brand, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(AppIcons.PlayArrow, contentDescription = null, tint = DcColors.OnBrand, modifier = Modifier.size(24.dp))
+            }
+            WatchState.NOT_STARTED -> Unit
         }
     }
 }

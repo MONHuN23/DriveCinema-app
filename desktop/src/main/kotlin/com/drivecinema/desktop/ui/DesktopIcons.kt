@@ -18,6 +18,8 @@ object DesktopIcons {
     /** Circular arrow for "back 10 s"; mirrored for "forward 10 s" (see [SeekIcon]). */
     val Replay by icon("Replay", P.REPLAY)
     val SkipNext by icon("SkipNext", P.SKIP_NEXT)
+    val SkipPrevious by icon("SkipPrevious", P.SKIP_PREVIOUS)
+    val VideoLibrary by icon("VideoLibrary", P.VIDEO_LIBRARY)
     val VolumeUp by icon("VolumeUp", P.VOLUME_UP)
     val VolumeOff by icon("VolumeOff", P.VOLUME_OFF)
     val Fullscreen by icon("Fullscreen", P.FULLSCREEN)
@@ -43,36 +45,55 @@ object DesktopIcons {
     val HelpOutline by icon("HelpOutline", P.HELP_OUTLINE)
     val Logout by icon("Logout", P.LOGOUT)
     val Close by icon("Close", P.CLOSE)
-    val Person by icon("Person", P.PERSON)
     val Tv by icon("Tv", P.TV)
-    val Home by icon("Home", P.HOME)
-    val VideoLibrary by icon("VideoLibrary", P.VIDEO_LIBRARY)
-    val Group by icon("Group", P.GROUP)
     // Milestone P
-    val Settings by icon("Settings", P.SETTINGS)
-    val SwapHoriz by icon("SwapHoriz", P.SWAP_HORIZ)
     val Smartphone by icon("Smartphone", P.SMARTPHONE)
-    val Edit by icon("Edit", P.EDIT)
-    val DeleteOutline by icon("DeleteOutline", P.DELETE_OUTLINE)
     val Lock by icon("Lock", P.LOCK)
     val Wifi by icon("Wifi", P.WIFI)
     val VpnKey by icon("VpnKey", P.VPN_KEY)
-    val FastForward by icon("FastForward", P.FAST_FORWARD)
     val Movie by icon("Movie", P.MOVIE)
     val Article by icon("Article", P.ARTICLE)
     val ContentCopy by icon("ContentCopy", P.CONTENT_COPY)
     val InsertDriveFile by icon("InsertDriveFile", P.INSERT_DRIVE_FILE)
+    // FEAT-011
+    val Settings by icon("Settings", P.SETTINGS)
+    val Person by icon("Person", P.PERSON)
+    val SwapHoriz by icon("SwapHoriz", P.SWAP_HORIZ)
+    val FastForward by icon("FastForward", P.FAST_FORWARD)
+    val MoreVert by icon("MoreVert", P.MORE_VERT)
+    // FEAT-013
+    val ChevronLeft by icon("ChevronLeft", P.CHEVRON_LEFT)
+    val History by icon("History", P.HISTORY)
+    val Bookmark by icon("Bookmark", P.BOOKMARK)
+    val BookmarkBorder by icon("BookmarkBorder", P.BOOKMARK_BORDER)
+    val Collection by icon("Collection", P.COLLECTION)
     /** Material "swap_vert", for the Films/Series sort menu; desktop-only, so its path lives here. */
     val Sort by icon("Sort", SWAP_VERT)
+    // The bulk organizer's (FEAT-025), desktop-only too: Material "undo", "stop", "download" and "arrow_forward".
+    val Undo by icon("Undo", UNDO)
+    val Stop by icon("Stop", STOP)
+    val Drop by icon("Drop", DOWNLOAD)
+    val ArrowForward by icon("ArrowForward", ARROW_FORWARD)
+    // The import page's (FEAT-029): a file that waits, and a title without a poster.
+    val Clock by icon("Clock", P.CLOCK)
+    val Edit by icon("Edit", P.EDIT)
+    val FilmStrip by icon("FilmStrip", FILM_STRIP)
 
     /** Every icon, for the test that checks each path parses. */
     internal val all: List<ImageVector>
         get() = listOf(
-            PlayArrow, Pause, Replay, SkipNext, VolumeUp, VolumeOff, Fullscreen, FullscreenExit, Subtitles, Audiotrack, ArrowBack, ExpandMore, ChevronRight, Search, Refresh, Add, Check, CheckCircle, Star, Info, Warning, Folder, Storage, CloudUpload, WifiTethering, DesktopWindows, HelpOutline, Logout, Close, Person, Tv, Home, VideoLibrary, Group,
-            Settings, SwapHoriz, Smartphone, Edit, DeleteOutline, Lock, Wifi, VpnKey, FastForward, Movie, Article, ContentCopy, InsertDriveFile, Sort
+            PlayArrow, Pause, Replay, SkipNext, SkipPrevious, VideoLibrary, VolumeUp, VolumeOff, Fullscreen, FullscreenExit, Subtitles, Audiotrack, ArrowBack, ExpandMore, ChevronRight, Search, Refresh, Add, Check, CheckCircle, Star, Info, Warning, Folder, Storage, CloudUpload, WifiTethering, DesktopWindows, HelpOutline, Logout, Close, Tv,
+            Smartphone, Lock, Wifi, VpnKey, Movie, Article, ContentCopy, InsertDriveFile, Settings, Person, SwapHoriz, FastForward, MoreVert, ChevronLeft, History, Bookmark, BookmarkBorder, Collection, Sort, Undo, Stop, Drop, ArrowForward, Clock, Edit, FilmStrip
         )
 }
 
+private const val UNDO =
+    "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"
+private const val STOP = "M6 6h12v12H6z"
+private const val DOWNLOAD = "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"
+private const val ARROW_FORWARD = "M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"
+private const val FILM_STRIP =
+    "M1.2 0h21.6v24H1.2zM3.6 2.4v3.6h3V2.4zM3.6 10.2v3.6h3v-3.6zM3.6 18v3.6h3V18zM17.4 2.4v3.6h3V2.4zM17.4 10.2v3.6h3v-3.6zM17.4 18v3.6h3V18z"
 private const val SWAP_VERT = "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z"
 
 /** Built on first use; tinted by `Icon`, so the fill colour here doesn't matter. */

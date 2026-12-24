@@ -1,6 +1,9 @@
 package com.drivecinema.app.core.local
 
+import com.drivecinema.app.core.metadata.ExtraVideos
+import com.drivecinema.app.core.metadata.FilmLayout
 import com.drivecinema.app.core.metadata.MediaFilenameParser
+import com.drivecinema.app.core.metadata.MovieParseResult
 import com.drivecinema.app.core.metadata.SeriesLayout
 import com.drivecinema.app.core.sync.FolderQueueCrawler
 
@@ -34,7 +37,9 @@ data class LocalVideo(
     /** Playable URI (`content://` on Android, `file:` on desktop) — the source key and progress key for this copy. */
     val sourceKey: String,
     val fileName: String,
-    val sizeBytes: Long?
+    val sizeBytes: Long?,
+    /** The film's title and year, from the file's name or its folder's ([FilmLayout]). */
+    val film: MovieParseResult = MediaFilenameParser.parseMovie(fileName)
 )
 
 data class LocalEpisode(val video: LocalVideo, val season: Int, val episode: Int, val title: String?)
@@ -50,6 +55,7 @@ data class LocalLibrary(val films: List<LocalVideo>, val shows: List<LocalShow>)
  * Guide): videos directly in the root and anywhere under "Films" are films; "Series/<Show>/<Season n>/" holds
  * episodes, season from the folder name, episode from SxxEyy. A video named like an episode ("Show.S01E04...")
  * outside Series/ (e.g. when a show's own folder was added) becomes an episode of that show, never a film.
+ * Samples and trailers ([ExtraVideos]) are left out.
  * Any listing failure throws, so a partial crawl is never treated as the full library.
  */
 class LocalLibraryCrawler(private val source: DocumentTreeSource) {
@@ -62,25 +68,29 @@ class LocalLibraryCrawler(private val source: DocumentTreeSource) {
         // Episodes found outside Series/, grouped by the show name in their file names.
         val looseEpisodes = linkedMapOf<String, MutableList<LocalEpisode>>()
 
-        fun addFilmOrEpisode(doc: LocalDocument) {
+        fun addFilmOrEpisode(doc: LocalDocument, film: MovieParseResult = MediaFilenameParser.parseMovie(doc.name)) {
             val marked = MediaFilenameParser.parseMarkedEpisode(doc.name)
             if (marked == null) {
-                films += toVideo(treeUri, doc)
+                films += toVideo(treeUri, doc).copy(film = film)
             } else {
                 looseEpisodes.getOrPut(marked.cleanShowName) { mutableListOf() } +=
                     LocalEpisode(toVideo(treeUri, doc), marked.season, marked.episode, marked.episodeTitle)
             }
         }
 
-        rootChildren.filter { isVideo(it) }.forEach { addFilmOrEpisode(it) }
+        rootChildren.filter { isVideo(it, null) }.forEach { addFilmOrEpisode(it) }
 
         rootChildren.firstOrNull { it.isFolder && it.name.trim().equals("Films", ignoreCase = true) }?.let { filmsFolder ->
-            val queue = ArrayDeque<String>().apply { add(filmsFolder.documentId) }
+            val queue = ArrayDeque<LocalDocument>().apply { add(filmsFolder) }
             while (queue.isNotEmpty()) {
-                for (child in source.listChildren(treeUri, queue.removeFirst())) {
+                val folder = queue.removeFirst()
+                val children = source.listChildren(treeUri, folder.documentId)
+                val folderName = folder.name.takeIf { folder != filmsFolder }
+                val names = FilmLayout.read(folderName, children.filter { isVideo(it, folderName) }.map { it.name })
+                for (child in children) {
                     when {
-                        child.isFolder -> queue.add(child.documentId)
-                        isVideo(child) -> addFilmOrEpisode(child)
+                        child.isFolder -> queue.add(child)
+                        isVideo(child, folderName) -> addFilmOrEpisode(child, names.getValue(child.name))
                     }
                 }
             }
@@ -88,18 +98,19 @@ class LocalLibraryCrawler(private val source: DocumentTreeSource) {
 
         rootChildren.firstOrNull { it.isFolder && it.name.trim().equals("Series", ignoreCase = true) }?.let { seriesFolder ->
             for (showFolder in source.listChildren(treeUri, seriesFolder.documentId).filter { it.isFolder }) {
-                val parsedShow = MediaFilenameParser.parseMovie(showFolder.name)
+                val parsedShow = MediaFilenameParser.parseFolder(showFolder.name)
                 val episodes = mutableListOf<LocalEpisode>()
-                for (child in source.listChildren(treeUri, showFolder.documentId)) {
-                    if (child.isFolder) {
-                        for (file in source.listChildren(treeUri, child.documentId).filter { isVideo(it) }) {
-                            val key = SeriesLayout.episodeKey(child.name, file.name)
-                            episodes += LocalEpisode(toVideo(treeUri, file), key.season, key.episode, key.episodeTitle)
-                        }
-                    } else if (isVideo(child)) {
-                        val key = SeriesLayout.episodeKey(null, child.name)
-                        episodes += LocalEpisode(toVideo(treeUri, child), key.season, key.episode, key.episodeTitle)
+                fun addEpisodes(seasonFolderName: String?, files: List<LocalDocument>) {
+                    val keys = SeriesLayout.episodeKeys(seasonFolderName, files.map { it.name }, parsedShow.cleanTitle)
+                    for (file in files) {
+                        val key = keys.getValue(file.name)
+                        episodes += LocalEpisode(toVideo(treeUri, file), key.season, key.episode, key.episodeTitle)
                     }
+                }
+                val children = source.listChildren(treeUri, showFolder.documentId)
+                addEpisodes(null, children.filter { isVideo(it, showFolder.name) })
+                for (child in children.filter { it.isFolder }) {
+                    addEpisodes(child.name, source.listChildren(treeUri, child.documentId).filter { isVideo(it, child.name) })
                 }
                 shows += LocalShow(showFolder.name, parsedShow.cleanTitle, parsedShow.year, episodes)
             }
@@ -113,8 +124,8 @@ class LocalLibraryCrawler(private val source: DocumentTreeSource) {
         return LocalLibrary(films, shows)
     }
 
-    private fun isVideo(doc: LocalDocument): Boolean =
-        !doc.isFolder && FolderQueueCrawler.isVideo(doc.mimeType, doc.name)
+    private fun isVideo(doc: LocalDocument, folderName: String?): Boolean =
+        !doc.isFolder && FolderQueueCrawler.isVideo(doc.mimeType, doc.name) && !ExtraVideos.isExtra(doc.name, folderName)
 
     private fun toVideo(treeUri: String, doc: LocalDocument) =
         LocalVideo(source.documentUri(treeUri, doc.documentId), doc.name, doc.sizeBytes)

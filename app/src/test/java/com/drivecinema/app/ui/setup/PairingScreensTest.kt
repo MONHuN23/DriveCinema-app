@@ -1,15 +1,19 @@
 package com.drivecinema.app.ui.setup
 
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,8 +38,6 @@ class PairingScreensTest {
 
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
-
-    private lateinit var focusManager: FocusManager
 
     @Test
     fun theCodeKeepsLettersAndDigitsInCapitalsUpToSix() {
@@ -125,7 +127,7 @@ class PairingScreensTest {
         var dismissed = 0
         rule.setContent {
             DriveCinemaTheme(isTv = true) {
-                TvPairingDialog(pin = "8F3K9A", statusText = "Waiting for the phone…", serverAddress = "192.168.1.154", onDismissRequest = { dismissed++ })
+                TvPairingDialog(pin = "8F3K9A", title = "Link a phone", statusText = "Waiting for the phone…", serverAddress = "192.168.1.154", onDismissRequest = { dismissed++ })
             }
         }
         rule.waitForIdle()
@@ -139,25 +141,38 @@ class PairingScreensTest {
 
     @Config(qualifiers = "w960dp-h540dp")
     @Test
-    fun theTvSignInStartsOnPairWithPhoneAndDownReachesTheGuide() {
+    fun theTvSignInShowsItsCodeAndOffersANewOneOnceItStops() {
+        var code by mutableStateOf(TvPairingCode("K7M2QX", address = "192.168.1.42"))
+        var newCodes = 0
         rule.setContent {
-            DriveCinemaTheme(isTv = true) {
-                focusManager = LocalFocusManager.current
-                SignInScreen(
-                    isLoading = false,
-                    onSignInClick = {},
-                    onPairingClick = {},
-                    pairingButtonText = "Pair with Phone",
-                    onOpenGuideClick = {},
-                    options = SignInOptions.forDevice(isTv = true, playServicesAvailable = true)
-                )
-            }
+            DriveCinemaTheme(isTv = true) { TvSignInScreen(code, onNewCode = { newCodes++ }, onOpenGuideClick = {}) }
         }
         rule.waitForIdle()
 
-        rule.onNodeWithTag("sign_in_pair").assertIsFocused()
-        rule.runOnUiThread { focusManager.moveFocus(FocusDirection.Down) }
-        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Code K 7 M 2 Q X").assertExists()
+        rule.onNodeWithTag("sign_in_code_line").assertTextEquals("Settings, Pair a TV. TV address: 192.168.1.42")
+        rule.onAllNodesWithText("Sign in with Google").assertCountEquals(0)
         rule.onNodeWithTag("sign_in_guide").assertIsFocused()
+
+        code = code.copy(problem = "Pairing failed: wrong code", isStopped = true)
+        rule.waitForIdle()
+        rule.onNodeWithTag("sign_in_code_line").assertTextEquals("Pairing failed: wrong code")
+        rule.onNodeWithTag("sign_in_new_code").assertIsFocused().performClick()
+        assertEquals(1, newCodes)
+    }
+
+    @Test
+    fun thePhoneSignsInWithGoogleOncePerPress() {
+        var isLoading by mutableStateOf(false)
+        var signIns = 0
+        rule.setContent {
+            DriveCinemaTheme { PhoneSignInScreen(isLoading, onSignInClick = { signIns++; isLoading = true }, onOpenGuideClick = {}, errorMessage = "No network") }
+        }
+        rule.onNodeWithTag("sign_in_error").assertExists()
+        rule.onNodeWithText("Sign in with Google").performClick()
+        rule.onNodeWithText("Signing in…").performClick()
+        assertEquals(1, signIns)
+        // Offline or without a TMDB key: a plain dark background.
+        rule.onAllNodesWithTag("sign_in_posters").assertCountEquals(0)
     }
 }

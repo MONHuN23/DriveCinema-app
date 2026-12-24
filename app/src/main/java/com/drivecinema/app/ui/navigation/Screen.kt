@@ -15,10 +15,16 @@ sealed interface Screen : NavKey {
     @Serializable data object Home : Screen
     /** The TV's A–Z grid of all films or all series. */
     @Serializable data class Grid(val kind: GridKind) : Screen
+    /** The TV's lists (the phone's are in the Library tab). */
+    @Serializable data object MyLists : Screen
+    /** The TV's page that names a list: [renameId]'s new name, else a new list, with the given title on it. */
+    @Serializable data class ListName(val renameId: String? = null, val movieId: String? = null, val seriesId: String? = null) : Screen
     /** The TV's search screen (the phone searches in a tab of Home). */
     @Serializable data object Search : Screen
     @Serializable data class MovieDetails(val id: String) : Screen
     @Serializable data class SeriesDetails(val id: String) : Screen
+    /** A film collection, by its TMDB id (FEAT-017). */
+    @Serializable data class Collection(val id: Int) : Screen
     /** The Help Center's home (the setup guide before Task P.4; the name stays so a saved back stack still reads). */
     @Serializable data object SetupGuide : Screen
     /** Task P.4: one Help Center topic, by its `SetupGuideContent` id. */

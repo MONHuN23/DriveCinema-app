@@ -174,4 +174,46 @@ class SkipIntroLookupTest {
         assertEquals(0, tmdbCalls.get())
         assertEquals(0, skipDbCalls.get())
     }
+
+    private val tedWithNext = ted.copy(wantsOutro = true)
+    private val exactIntro = """"intro":{"start_ms":1000,"end_ms":28000,"match":"exact","confidence":0.9}"""
+    private val tedCredits = """"outro":{"start_ms":2291000,"end_ms":2362000,"submission_count":1}"""
+
+    @Test
+    fun oneSkipDbCallGivesTheIntroAndTheCredits() = runBlocking {
+        skipDbBody = MockResponse().setBody("""{"segments":{$exactIntro,"outro":{"start_ms":2290000,"end_ms":2361942,"match":"exact","confidence":0.9}}}""")
+        assertEquals(EpisodeSegments(IntroTimes(1_000, 28_000), IntroTimes(2_290_000, 2_361_942)), lookup().findSegments(tedWithNext))
+        assertEquals(1, skipDbCalls.get())
+        assertEquals(0, introDbCalls.get())
+    }
+
+    @Test
+    fun introDbFillsInTheCreditsOnlyWhenAnEpisodeFollows() = runBlocking {
+        skipDbBody = MockResponse().setBody("""{"segments":{$exactIntro,"outro":null}}""")
+        introDbBody = MockResponse().setBody("""{"intro":null,$tedCredits}""")
+        assertEquals(EpisodeSegments(IntroTimes(1_000, 28_000)), lookup().findSegments(ted))
+        assertEquals(0, introDbCalls.get())
+
+        val both = EpisodeSegments(IntroTimes(1_000, 28_000), IntroTimes(2_291_000, 2_362_000))
+        assertEquals("cached without the credits: asked again", both, lookup().findSegments(tedWithNext))
+        assertEquals(both, lookup().findSegments(tedWithNext))
+        assertEquals(2, skipDbCalls.get())
+        assertEquals(1, introDbCalls.get())
+    }
+
+    @Test
+    fun aCacheFileFromVersion130IsCompletedAndItsIntroSurvivesAnOutage() = runBlocking {
+        cacheFile.writeText(
+            """{"episodes":{"tt14824792:1:2:2362":{"at":$clock,"kind":"found","start":0,"end":27000,"source":"introdb"}},
+            "shows":{"201834":{"at":$clock,"imdb":"tt14824792"}}}"""
+        )
+        skipDbBody = MockResponse().setResponseCode(503)
+        introDbBody = MockResponse().setResponseCode(503)
+        assertEquals(EpisodeSegments(IntroTimes(0, 27_000)), lookup().findSegments(tedWithNext))
+
+        skipDbBody = MockResponse().setBody("""{"segments":{"intro":null,"outro":null}}""")
+        introDbBody = MockResponse().setBody("""{"intro":{"start_ms":0,"end_ms":27000,"submission_count":1},$tedCredits}""")
+        assertEquals(EpisodeSegments(IntroTimes(0, 27_000), IntroTimes(2_291_000, 2_362_000)), lookup().findSegments(tedWithNext))
+        assertEquals(0, tmdbCalls.get())
+    }
 }

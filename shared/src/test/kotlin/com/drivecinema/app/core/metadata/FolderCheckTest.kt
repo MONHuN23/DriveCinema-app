@@ -112,6 +112,62 @@ class FolderCheckTest {
         assertEquals(listOf("Season 02"), flat.foldersToCreate)
     }
 
+    /** BUG-024: "Specials/01.mkv" was shown as a recognised S01E01. */
+    @Test
+    fun filesInAFolderWithoutANumberAreNeverASeasonsEpisodes() = runBlocking {
+        val report = check(listing(
+            "Breaking Bad (2008)",
+            "Season 01" to "Breaking Bad S01E01.mkv",
+            "Specials" to "01.mkv",
+            "Specials" to "Breaking Bad S00E02.mkv",
+            "Extras" to "Breaking Bad S01E02.mkv",
+            "Extras" to "03.mkv"
+        ))
+        assertTrue(report.result("Breaking Bad S01E01.mkv") is FileResult.Matched)
+        fun suggested(name: String) = (report.result(name) as FileResult.NotRecognised).let {
+            assertEquals(FolderCheck.Reason.SEASON_FOLDER_WITHOUT_NUMBER, it.reason)
+            it.suggestion?.let { s -> "${s.seasonFolder}/${s.fileName}" }
+        }
+        assertEquals("Season 00/Breaking Bad S00E01.mkv", suggested("01.mkv"))
+        assertEquals("Season 00/Breaking Bad S00E02.mkv", suggested("Breaking Bad S00E02.mkv"))
+        assertEquals("Season 01/Breaking Bad S01E02.mkv", suggested("Breaking Bad S01E02.mkv"))
+        assertNull("nothing says which season", suggested("03.mkv"))
+        assertSuggestionsReadBack(report)
+    }
+
+    /** BUG-022: a special directly in the show folder was season 1. */
+    @Test
+    fun aFilesOwnSeasonCountsInTheShowFolder() = runBlocking {
+        val report = check(listing("Breaking Bad (2008)", null to "Breaking Bad S00E01.mkv", null to "S02E03.mkv", null to "2x04.mkv"))
+        assertEquals(
+            listOf(0 to 1, 2 to 3, 2 to 4), report.files.map { (it as FileResult.Matched).episode.key }
+        )
+    }
+
+    /** BUG-025: Boss's real folder. */
+    @Test
+    fun jujutsuKaisenSeasonTwoIsRecognisedWithItsOwnNumbers() = runBlocking {
+        val files = (7..20).filter { it != 19 }.map { "Season 02" to "Jujutsu Kaisen 2 - ${"%02d".format(it)} (BD 1280x720 x264 AAC).mkv" } +
+            ("Season 02" to "Jujutsu Kaisen - S02E19 (BD 1280x720 x264 AAC).mkv")
+        val report = check(listing("Jujutsu Kaisen (2020)", *files.toTypedArray()))
+        assertTrue(report.problems.isEmpty())
+        assertEquals("JJK 31", (report.files.first() as FileResult.Matched).episode.name)
+        assertEquals(
+            listOf(1, 2, 3, 4, 5, 6, 21, 22, 23).map { "Season 02/Jujutsu Kaisen S02E${"%02d".format(it)}.mkv" },
+            report.missing.map { "${it.suggestion.seasonFolder}/${it.suggestion.fileName}" }
+        )
+        assertSuggestionsReadBack(report)
+    }
+
+    @Test
+    fun aTitleInTheNameSuggestsItsEpisode() = runBlocking {
+        val report = check(listing(
+            "Breaking Bad (2008)", "Season 01" to "Breaking Bad S01E02.mkv", "Season 01" to "Pilot.720p.mkv", "Season 01" to "Breaking Bad S01E03-E04.mkv"
+        ))
+        assertEquals("Breaking Bad S01E01.mkv", (report.result("Pilot.720p.mkv") as FileResult.NotRecognised).suggestion?.fileName)
+        assertEquals("a double episode is both", listOf(1, 5, 6, 7), report.missing.map { it.episode.episodeNumber })
+    }
+
     @Test
     fun fansubFolderGetsFansubSuggestions() = runBlocking {
         val report = check(listing(

@@ -1,20 +1,27 @@
 package com.drivecinema.desktop.importer
 
 import com.drivecinema.app.core.logging.AppLog
+import com.drivecinema.app.core.metadata.ExtraVideos
+import com.drivecinema.app.core.metadata.MediaFilenameParser
 import com.drivecinema.app.core.metadata.VideoFiles
 import java.io.Closeable
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.ClosedWatchServiceException
 import java.nio.file.FileSystems
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardOpenOption
 import java.nio.file.StandardWatchEventKinds.ENTRY_CREATE
+import java.nio.file.StandardWatchEventKinds.ENTRY_DELETE
 import java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY
 import java.nio.file.StandardWatchEventKinds.OVERFLOW
+import java.nio.file.WatchEvent
 import java.nio.file.WatchKey
 import java.nio.file.WatchService
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 
@@ -33,11 +40,27 @@ object ImportFileRules {
 
     fun isCandidate(name: String): Boolean =
         !name.startsWith(".") && !isPartialDownload(name) && VideoFiles.isVideo(null, name)
+
+    /** A video to upload: not only a sample or a trailer (BUG-027). */
+    fun isUpload(file: Path): Boolean = isCandidate(file.name) && !ExtraVideos.isExtra(file.name, file.parent?.name)
+
+    /**
+     * The folder [file] was downloaded in: the outermost one with a release's name, else its own; null directly in the
+     * import folder [root].
+     */
+    fun downloadFolder(root: Path, file: Path): Path? =
+        generateSequence(file.parent) { it.parent }.takeWhile { it != root }.toList()
+            .let { folders -> folders.lastOrNull { MediaFilenameParser.isReleaseFolder(it.name) } ?: folders.firstOrNull() }
+
+    /** The videos to upload in [folder] and below it. */
+    fun videosBelow(folder: Path): List<Path> =
+        folder.toFile().walkTopDown().filter { it.isFile }.map { it.toPath() }.filter { isUpload(it) }.toList()
 }
 
 /**
- * Decides when a file is finished: its size and modification time stayed the same for [quietPeriodMs] and it
- * can be opened for reading. A file is reported once per size + time; if it changes later it is reported again.
+ * Decides when a file is finished: its size and modification time stayed the same for [quietPeriodMs], it can be
+ * opened for reading, and nothing else in its download is still being written. A file is reported once per size + time;
+ * if it changes later it is reported again.
  */
 class StabilityTracker(
     private val quietPeriodMs: Long,
@@ -49,8 +72,10 @@ class StabilityTracker(
     private val pending = HashMap<Path, Observation>()
     private val reported = HashMap<Path, FinishedFile>()
 
+    fun changedLately(lastModifiedMs: Long): Boolean = clock() - lastModifiedMs in 0 until quietPeriodMs
+
     /** Returns the file when it has just become finished, null while it is still changing or was already reported. */
-    fun observe(path: Path, sizeBytes: Long, lastModifiedMs: Long): FinishedFile? {
+    fun observe(path: Path, sizeBytes: Long, lastModifiedMs: Long, isDownloadQuiet: (Path) -> Boolean = { true }): FinishedFile? {
         val file = FinishedFile(path, sizeBytes, lastModifiedMs)
         if (reported[path] == file) return null
         val now = clock()
@@ -59,7 +84,7 @@ class StabilityTracker(
             pending[path] = Observation(sizeBytes, lastModifiedMs, now)
             return null
         }
-        if (now - previous.unchangedSinceMs < quietPeriodMs || sizeBytes == 0L || !canRead(path)) return null
+        if (now - previous.unchangedSinceMs < quietPeriodMs || sizeBytes == 0L || !canRead(path) || !isDownloadQuiet(path)) return null
         pending.remove(path)
         reported[path] = file
         return file
@@ -84,20 +109,26 @@ class StabilityTracker(
 }
 
 /**
- * Watches import folders for finished videos (Task I.1, detection step). `WatchService` events say where to look;
+ * Watches the listed folders for finished videos (Task I.1, detection step), and for videos that are gone ([goneIn]). `WatchService` events say where to look;
  * a full rescan every [rescanEveryTicks] ticks catches lost events (overflow, network drives), and duplicate events
  * are harmless because [StabilityTracker] reports a file once. Never writes to, moves or deletes local files.
  *
  * Not thread-safe: call [tick] from one coroutine, e.g. every 2 s.
  */
 class FinishedFileDetector(
-    private val roots: List<Path>,
+    roots: List<Path>,
     private val tracker: StabilityTracker,
     private val rescanEveryTicks: Int = 30,
     private val watchService: WatchService? = runCatching { FileSystems.getDefault().newWatchService() }.getOrNull()
 ) : Closeable {
     private val watchedDirs = HashMap<WatchKey, Path>()
     private var ticks = 0
+    /** The innermost first: a file belongs to that one. */
+    private val roots = roots.sortedByDescending { it.nameCount }
+
+    /** Folders something was deleted in or renamed since the last tick. */
+    var goneIn: Set<Path> = emptySet()
+        private set
 
     init {
         roots.filter { it.isDirectory() }.forEach { registerTree(it) }
@@ -106,6 +137,7 @@ class FinishedFileDetector(
     /** Returns the files that finished since the last tick. */
     fun tick(): List<FinishedFile> {
         val candidates = LinkedHashSet<Path>()
+        goneIn = emptySet()
         if (ticks++ % rescanEveryTicks == 0 || !drainWatchEvents(candidates)) candidates += fullScan()
         candidates += tracker.pendingPaths()
         return candidates.mapNotNull { check(it) }
@@ -113,13 +145,25 @@ class FinishedFileDetector(
 
     /** Every candidate video under the roots, also used for the first tick (files that arrived while the app was off). */
     fun fullScan(): List<Path> = roots.filter { it.isDirectory() }.flatMap { root ->
+        val found = mutableListOf<Path>()
+        walk(root, onFile = { if (ImportFileRules.isUpload(it) && !isHidden(root, it)) found.add(it) })
+        found
+    }.distinct()
+
+    /** What can't be read, like a drive's "System Volume Information", is passed over. */
+    private fun walk(root: Path, onFolder: (Path) -> Unit = {}, onFile: (Path) -> Unit = {}) {
         try {
-            Files.walk(root).use { stream ->
-                stream.filter { Files.isRegularFile(it) && ImportFileRules.isCandidate(it.name) && !isHidden(root, it) }.toList()
-            }
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) = FileVisitResult.CONTINUE.also { onFolder(dir) }
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (Files.isRegularFile(file)) onFile(file)
+                    return FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(file: Path, e: IOException) = FileVisitResult.CONTINUE
+                override fun postVisitDirectory(dir: Path, e: IOException?) = FileVisitResult.CONTINUE
+            })
         } catch (e: IOException) {
-            AppLog.w(TAG, "Scanning $root for new files failed: ${e.message}")
-            emptyList()
+            AppLog.w(TAG, "Reading $root failed: ${e.message}")
         }
     }
 
@@ -129,10 +173,19 @@ class FinishedFileDetector(
             return null
         }
         return try {
-            tracker.observe(path, Files.size(path), Files.getLastModifiedTime(path).toMillis())
+            tracker.observe(path, Files.size(path), Files.getLastModifiedTime(path).toMillis(), ::isDownloadQuiet)
         } catch (e: IOException) {
             null
         }
+    }
+
+    /**
+     * BUG-028: nothing in the file's download has a partial name or changed lately. A torrent client may have the file at
+     * its full size, and unchanged, long before it is complete, but it is still writing the others.
+     */
+    private fun isDownloadQuiet(path: Path): Boolean {
+        val folder = roots.firstOrNull { path.startsWith(it) }?.let { ImportFileRules.downloadFolder(it, path) } ?: return true
+        return folder.toFile().walkTopDown().filter { it.isFile }.none { ImportFileRules.isPartialDownload(it.name) || tracker.changedLately(it.lastModified()) }
     }
 
     /** Collects changed files; false when events were lost and a full rescan is needed. */
@@ -153,13 +206,14 @@ class FinishedFileDetector(
                 }
                 val child = dir.resolve(event.context() as Path)
                 when {
+                    event.kind() == ENTRY_DELETE -> if (!ImportFileRules.isPartialDownload(child.name)) goneIn = goneIn.plusElement(dir)
                     child.isDirectory() -> if (event.kind() == ENTRY_CREATE) {
                         registerTree(child)
                         // Files copied together with a new folder may be in it before the folder is watched.
                         complete = false
                     }
                     // add(), not +=: a Path is also an Iterable<Path>.
-                    ImportFileRules.isCandidate(child.name) -> into.add(child)
+                    ImportFileRules.isUpload(child) -> into.add(child)
                 }
             }
             if (!key.reset()) watchedDirs.remove(key)
@@ -169,15 +223,15 @@ class FinishedFileDetector(
 
     private fun registerTree(dir: Path) {
         val service = watchService ?: return
-        try {
-            Files.walk(dir).use { stream ->
-                stream.filter { it.isDirectory() }.forEach { folder ->
-                    runCatching { watchedDirs[folder.register(service, ENTRY_CREATE, ENTRY_MODIFY)] = folder }
-                }
-            }
-        } catch (e: IOException) {
-            AppLog.w(TAG, "Watching $dir failed, relying on rescans: ${e.message}")
+        if (WHOLE_TREE != null) {
+            // One watch for all: Explorer can't rename a folder while one inside it is watched.
+            if (watchedDirs.values.any { dir.startsWith(it) }) return
+            runCatching { dir.register(service, arrayOf(ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE), WHOLE_TREE) }
+                .onSuccess { watchedDirs[it] = dir }
+                .onFailure { AppLog.w(TAG, "Watching $dir failed, relying on rescans: ${it.message}") }
+            return
         }
+        walk(dir, onFolder = { folder -> runCatching { watchedDirs[folder.register(service, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)] = folder } })
     }
 
     private fun isHidden(root: Path, file: Path): Boolean = root.relativize(file).any { it.name.startsWith(".") }
@@ -188,5 +242,7 @@ class FinishedFileDetector(
 
     private companion object {
         const val TAG = "FinishedFileDetector"
+        val WHOLE_TREE: WatchEvent.Modifier? =
+            if (System.getProperty("os.name").orEmpty().startsWith("Windows")) com.sun.nio.file.ExtendedWatchEventModifier.FILE_TREE else null
     }
 }

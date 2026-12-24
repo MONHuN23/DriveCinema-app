@@ -69,6 +69,22 @@ class ResumableUploaderTest {
     }
 
     @Test
+    fun theSpeedLimitSlowsTheUploadAndMakesItsChunksSmaller() = runBlocking {
+        val limited = ResumableUploader(drive.client(), chunkSize = chunk * 8, bytesPerSecond = { chunk / 2L })
+        val started = System.nanoTime()
+        limited.upload(localFile(Random(8).nextBytes(chunk)))
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue("took $seconds s", seconds >= 1.9)
+
+        val chunks = drive.calls.count { it.startsWith("PUT ") }
+        var limit = chunk.toLong() * 4 / 5
+        Files.delete(dir.resolve("Dune (2021).mkv"))
+        ResumableUploader(drive.client(), chunkSize = chunk * 8, bytesPerSecond = { limit.also { limit = 0 } })
+            .upload(localFile(Random(9).nextBytes(chunk * 6)).copy(fileName = "Heat (1995).mkv"))
+        assertEquals("four at the limit, the rest in one", chunks + 2, drive.calls.count { it.startsWith("PUT ") })
+    }
+
+    @Test
     fun onlyListCreateAndUploadRequestsAreEverSent() = runBlocking {
         uploader().upload(localFile())
         drive.folder("Series")
@@ -163,16 +179,30 @@ class ResumableUploaderTest {
         assertTrue(drive.calls.none { it.startsWith("POST /upload") })
     }
 
+    /** BUG-028: another size, another content of the same size, or a content Drive doesn't tell. */
     @Test
     fun aDifferentFileWithTheSameNameNeedsReview() = runBlocking {
-        drive.file("Dune (2021).mkv", films, ByteArray(10))
-        try {
-            uploader().upload(localFile())
-            fail("Expected NeedsReviewException")
-        } catch (expected: NeedsReviewException) {
-            // expected
+        for ((bytes, tellsMd5) in listOf(ByteArray(10) to true, content.copyOf().also { it[7]++ } to true, content to false)) {
+            drive.items.removeIf { it.parent == films }
+            drive.tellsMd5 = tellsMd5
+            drive.file("Dune (2021).mkv", films, bytes)
+            assertTrue(runCatching { uploader().upload(localFile()) }.exceptionOrNull() is NeedsReviewException)
         }
         assertTrue(drive.calls.none { it.startsWith("POST /upload") })
+    }
+
+    /** BUG-028: a file that a torrent client made at its full size before it had all of it. */
+    @Test
+    fun aFileWithAnEmptyPartNeverAppearsOnDriveUnlessTheUserSaysSo() = runBlocking {
+        val mebibyte = 1024 * 1024
+        val bytes = Random(5).nextBytes(3 * mebibyte)
+        bytes.fill(0, chunk / 2, chunk / 2 + mebibyte)
+        val partly = localFile(bytes)
+        assertTrue(runCatching { uploader().upload(partly) }.exceptionOrNull() is EmptyPartException)
+        assertTrue(uploaded().isEmpty())
+
+        uploader().upload(partly.copy(allowEmptyPart = true))
+        assertArrayEquals(bytes, uploaded().single().bytes)
     }
 
     @Test

@@ -15,8 +15,8 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.unit.dp
 import com.drivecinema.app.core.metadata.TmdbMetadata
+import com.drivecinema.app.core.naming.NamingSearchKind
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DriveCinemaTheme
 import org.junit.Assert.assertTrue
@@ -75,23 +75,8 @@ class NamingResultFocusTest {
 
     @Test
     fun aFocusedResultKeepsItsPoster() {
-        render { ResultRow(show, animated = false, onClick = {}, modifier = Modifier.testTag("row")) }
+        render { ResultRow(show, NamingSearchKind.SERIES, animated = false, onClick = {}, modifier = Modifier.testTag("row")) }
         val colour = focusAndReadPosterColour("row", "naming_poster_1")
         assertTrue("the poster tile keeps its colour, was $colour", colour.isNear(DcColors.Surface2))
-    }
-
-    /** The cause, kept visible: the white fill's tint turns the same tile Ink. Proves the check above can fail. */
-    @Test
-    fun theWhiteFillPaintsThePosterInk() {
-        render {
-            NamingRow(
-                modifier = Modifier.testTag("row"),
-                onClick = {},
-                style = NamingRowStyle.FILLED,
-                leading = { NamingPoster(null, 44.dp, Modifier.testTag("poster")) }
-            ) { NamingLine(show.title) }
-        }
-        val colour = focusAndReadPosterColour("row", "poster")
-        assertTrue("the tint paints the tile Ink, was $colour", colour.isNear(DcColors.Ink))
     }
 }

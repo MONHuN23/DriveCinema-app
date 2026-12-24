@@ -59,6 +59,14 @@ class DriveFolderPathResolverTest {
     }
 
     @Test
+    fun aFilmGetsItsOwnFolderOnceAndAnExistingOneIsReused() {
+        val first = resolver().resolve(listOf("Films", "Ted (2012)"))
+        assertEquals(listOf("Ted (2012)"), drive.childrenOf("films").map { it.name })
+        assertEquals(first, resolver().resolve(listOf("Films", "Ted (2012)")))
+        assertEquals(1, drive.calls.count { it == "POST /drive/v3/files" })
+    }
+
+    @Test
     fun twoPossibleSeasonFoldersNeedReviewAndNothingIsCreated() {
         val show = drive.folder("Ted (2024)", series)
         drive.folder("Season 1", show)
@@ -86,7 +94,7 @@ class DriveFolderPathResolverTest {
 
     @Test
     fun pathsOutsideTheLibraryLayoutAreRejectedBeforeAnyRequest() {
-        listOf(listOf("Other"), listOf("Series", "Show"), listOf("Series", "Show", "Extras"), listOf("Films", "Sub")).forEach {
+        listOf(listOf("Other"), listOf("Series", "Show"), listOf("Series", "Show", "Extras"), listOf("Films", " "), listOf("Films", "A", "B")).forEach {
             try {
                 resolver().resolve(it)
                 fail("Expected IllegalArgumentException for $it")

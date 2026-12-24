@@ -8,7 +8,6 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
-import com.drivecinema.app.core.sync.DriveFileInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -139,5 +138,20 @@ class CatalogWriteTest {
         assertEquals("Film 9", dao.getMediaItemById("m9")!!.title)
         assertEquals(5L, db.mediaSourceDao().getSource("m9")!!.sizeBytes)
         assertEquals(10, dao.getAllMovies().size)
+    }
+
+    @Test
+    fun aTitleThatOnlyGetsCapitalsKeepsItsMatch() {
+        val film = movie("m1", "Ted Two", 2)
+        val stored = movie("m1", "ted two", 1).copy(tmdbId = 7, posterPath = "/p.jpg")
+        val merged = CrawledCatalogMerge.mergeItem(film, stored)
+        assertEquals("Ted Two", merged.title)
+        assertEquals("/p.jpg", merged.posterPath)
+
+        val show = SeriesEntity(id = "s", title = "Breaking Bad")
+        val storedShow = SeriesEntity(id = "s", title = "breaking bad", tmdbId = 9)
+        assertTrue(!CrawledCatalogMerge.isRenamed(show, storedShow))
+        assertEquals(show.copy(tmdbId = 9), CrawledCatalogMerge.mergeSeries(show, storedShow))
+        assertEquals("TMDB's episode title stays", "Pilot", CrawledCatalogMerge.mergeItem(episode("e", "s", 1, 2), episode("e", "s", 1, 1).copy(title = "Pilot")).title)
     }
 }

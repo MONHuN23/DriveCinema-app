@@ -9,6 +9,7 @@ import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.ui.player.WatchState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapLatest
 
 /**
@@ -68,10 +69,39 @@ object ContinueWatching {
                 lastWatchedAt = row.lastWatchedAt,
                 seriesId = seriesId,
                 episodeCode = episodeCode(next.seasonNumber, next.episodeNumber),
-                isUpNext = nextProgress == null
+                isUpNext = nextProgress == null,
+                episodeTitle = next.title
             )
         }
         return result
+    }
+
+    /** What play starts on a series' card or page; null when it has no episodes. */
+    suspend fun nextEpisode(db: DriveCinemaDatabase, seriesId: String): ContinueWatchingItem? =
+        nextEpisode(db.mediaSourceDao().getWatchHistoryFlow().first(), seriesId, db.mediaDao().getEpisodesForSeries(seriesId), db.mediaDao().getSeriesById(seriesId))
+
+    /** The episode [build] offers for the series, else its first one not watched yet, else the first. */
+    suspend fun nextEpisode(
+        history: List<WatchHistoryRow>, seriesId: String, episodes: List<MediaItemEntity>, series: SeriesEntity?
+    ): ContinueWatchingItem? {
+        val rows = history.filter { it.seriesId == seriesId }
+        build(rows, episodesOf = { episodes }, seriesOf = { series }).firstOrNull()?.let { return it }
+        val watched = rows.filter { it.isCompleted }.mapTo(mutableSetOf()) { it.id }
+        val next = episodes.firstOrNull { it.id !in watched } ?: episodes.firstOrNull() ?: return null
+        return ContinueWatchingItem(
+            id = next.id,
+            title = series?.title ?: next.title,
+            type = MediaType.EPISODE,
+            posterPath = series?.posterPath,
+            backdropPath = next.backdropPath ?: series?.backdropPath,
+            positionMs = 0L,
+            durationMs = 0L,
+            lastWatchedAt = 0L,
+            seriesId = seriesId,
+            episodeCode = episodeCode(next.seasonNumber, next.episodeNumber),
+            isUpNext = true,
+            episodeTitle = next.title
+        )
     }
 
     /** Second line of a card: "S1E4 · 12 min left", "Up next · S1E5", or "45 min left" for a film. */
@@ -104,6 +134,7 @@ object ContinueWatching {
             durationMs = durationMs,
             lastWatchedAt = lastWatchedAt,
             seriesId = seriesId,
-            episodeCode = episodeCode(seasonNumber, episodeNumber)
+            episodeCode = episodeCode(seasonNumber, episodeNumber),
+            episodeTitle = title
         )
 }

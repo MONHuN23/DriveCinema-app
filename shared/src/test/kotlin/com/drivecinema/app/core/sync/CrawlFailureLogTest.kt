@@ -58,7 +58,7 @@ class CrawlFailureLogTest {
 
     private fun crawl(): Result<Unit> = runBlocking {
         val base = server.url("/drive/v3").toString().removeSuffix("/")
-        DriveLibrarySyncEngine(FolderQueueCrawler(baseUrl = base), db.mediaDao(), db.syncMetadataDao(), baseUrl = base)
+        DriveLibrarySyncEngine(FolderQueueCrawler(baseUrl = base), db.mediaDao(), db.syncMetadataDao())
             .executeInitialCrawl(filmsFolderId = "films", accessToken = "secret-token", rootFolderId = "root")
     }
 

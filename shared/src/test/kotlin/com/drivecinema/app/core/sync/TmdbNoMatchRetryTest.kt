@@ -8,6 +8,8 @@ import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.metadata.TmdbClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -35,6 +37,8 @@ class TmdbNoMatchRetryTest {
     private val searches = AtomicInteger()
     private val searchedQueries = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile private var failWithServerError = false
+    @Volatile private var seasonsFail = false
+    @Volatile private var results = "[]"
     private var now = 1_800_000_000_000L
 
     @Before
@@ -48,8 +52,8 @@ class TmdbNoMatchRetryTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 searches.incrementAndGet()
                 request.requestUrl?.queryParameter("query")?.let { searchedQueries += it }
-                return if (failWithServerError) MockResponse().setResponseCode(500)
-                else MockResponse().setResponseCode(200).setBody("""{"results":[]}""")
+                return if (failWithServerError || seasonsFail && "/season/" in request.path!!) MockResponse().setResponseCode(500)
+                else MockResponse().setResponseCode(200).setBody("""{"results":$results}""")
             }
         }
         tmdb.start()
@@ -62,11 +66,11 @@ class TmdbNoMatchRetryTest {
         dir.deleteRecursively()
     }
 
-    private fun engine() = DriveLibrarySyncEngine(
+    private fun engine(apiKey: String? = "test-key") = DriveLibrarySyncEngine(
         crawler = FolderQueueCrawler(),
         mediaDao = db.mediaDao(),
         syncMetadataDao = db.syncMetadataDao(),
-        tmdbClient = TmdbClient(apiKey = "test-key", baseUrl = tmdb.url("/3").toString().removeSuffix("/")),
+        tmdbClient = TmdbClient(apiKey = apiKey, baseUrl = tmdb.url("/3").toString().removeSuffix("/")),
         clock = { now }
     )
 
@@ -83,6 +87,15 @@ class TmdbNoMatchRetryTest {
         engine.enrichExistingCatalog() // app start, before the crawl
         engine.enrichExistingCatalog() // inside the crawl
         engine.enrichExistingCatalog() // manual refresh
+        assertEquals(1, searches.get())
+    }
+
+    /** BUG-035: the library and a paired PC can ask for a pass at the same moment. */
+    @Test
+    fun passesAskedForTogetherSearchATitleOnce() = runBlocking {
+        insertUnmatchedMovie()
+        val engine = engine()
+        List(3) { async(Dispatchers.IO) { engine.enrichExistingCatalog() } }.awaitAll()
         assertEquals(1, searches.get())
     }
 
@@ -149,15 +162,21 @@ class TmdbNoMatchRetryTest {
         assertEquals(emptyList<String>(), db.syncMetadataDao().getKeysWithPrefix(prefix))
     }
 
+    /** BUG-011: a build without a key stored "no match" for every title, so a valid key found nothing for a week. */
     @Test
-    fun theDriveSyncTokenIsNotTouched() = runBlocking {
-        db.syncMetadataDao().setMetadata(
-            com.drivecinema.app.core.database.entity.SyncMetadataEntity(DriveLibrarySyncEngine.SYNC_TOKEN_KEY, "page-7", 1L)
-        )
+    fun titlesSyncedWithoutAKeyAreEnrichedOnceThereIsOne() = runBlocking {
         insertUnmatchedMovie()
-        now += 10 * DriveLibrarySyncEngine.TMDB_NO_MATCH_RETRY_MS
+        db.mediaDao().insertSingleSeries(SeriesEntity(id = "live", title = "Live Show"))
+        db.mediaDao().insertMediaItem(episode("live-e1", seriesId = "live", deleted = false))
+        results = """[{"id":7,"title":"Family Holiday","name":"Live Show"}]"""
+
+        for (noKey in listOf(null, "")) engine(apiKey = noKey).enrichExistingCatalog()
+        assertEquals(0, searches.get())
+        assertEquals(emptyList<String>(), db.syncMetadataDao().getKeysWithPrefix(""))
+
         engine().enrichExistingCatalog()
-        assertEquals("page-7", db.syncMetadataDao().getMetadata(DriveLibrarySyncEngine.SYNC_TOKEN_KEY)?.syncToken)
+        assertEquals(7, db.mediaDao().getMediaItemById("home-video")!!.tmdbId)
+        assertEquals(7, db.mediaDao().getSeriesById("live")!!.tmdbId)
     }
 
     @Test
@@ -172,6 +191,28 @@ class TmdbNoMatchRetryTest {
         engine().enrichExistingCatalog()
 
         assertEquals(listOf("Live Show"), searchedQueries.distinct())
+    }
+
+    /** BUG-032: an episode TMDB doesn't describe isn't asked for at every start; a failed request is no answer. */
+    @Test
+    fun anUndescribedEpisodeOfAMatchedSeriesIsAskedForAgainAfterAnErrorOrAWeek() = runBlocking {
+        results = """[{"id":7,"name":"Live Show","original_language":"en"}]"""
+        db.mediaDao().insertSingleSeries(SeriesEntity(id = "live", title = "Live Show", tmdbId = 7, originalLanguage = "en"))
+        db.mediaDao().insertMediaItem(episode("local:e1", seriesId = "live", deleted = false))
+        suspend fun searchesInAPass(): Int = searchedQueries.size.let { before -> engine().enrichExistingCatalog(); searchedQueries.size - before }
+
+        seasonsFail = true
+        assertEquals(1, searchesInAPass())
+        seasonsFail = false
+        assertEquals(1, searchesInAPass())
+        assertEquals(0, searchesInAPass())
+
+        db.mediaDao().insertMediaItem(episode("local:e2", seriesId = "live", deleted = false).copy(episodeNumber = 2))
+        assertEquals("another episode", 1, searchesInAPass())
+        assertEquals(0, searchesInAPass())
+        now += DriveLibrarySyncEngine.TMDB_NO_MATCH_RETRY_MS
+        assertEquals(1, searchesInAPass())
+        assertEquals(7, db.mediaDao().getSeriesById("live")!!.tmdbId)
     }
 
     private fun episode(id: String, seriesId: String, deleted: Boolean) = MediaItemEntity(

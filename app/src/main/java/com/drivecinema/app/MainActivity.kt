@@ -1,8 +1,6 @@
 package com.drivecinema.app
 
-import android.accounts.Account
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -11,34 +9,31 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.common.api.ApiException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.drivecinema.app.core.auth.GoogleAuthManager
 import com.drivecinema.app.core.devicesync.AppDataClient
 import com.drivecinema.app.core.devicesync.DeviceSync
 import com.drivecinema.app.core.devicesync.DeviceSyncController
+import com.drivecinema.app.core.devicesync.FolderWishes
 import com.drivecinema.app.core.devicesync.DeviceSyncRunner.Trigger
 import com.drivecinema.app.core.devicesync.DeviceSyncSetting
+import com.drivecinema.app.core.lists.ListActions
 import com.drivecinema.app.ui.setup.DeviceSyncTexts
-import com.drivecinema.app.core.auth.TvSignInErrors
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.getInstance
-import com.drivecinema.app.core.device.SystemPlayServicesChecker
+import com.drivecinema.app.core.lists.UserLists
 import com.drivecinema.app.core.logging.AndroidLogSink
 import com.drivecinema.app.core.logging.AndroidPerfTracer
+import com.drivecinema.app.core.images.AppImageLoader
 import com.drivecinema.app.core.logging.DebugPerf
 import com.drivecinema.app.core.logging.Perf
 import com.drivecinema.app.core.logging.PerfSpan
@@ -92,6 +87,7 @@ import com.drivecinema.app.core.player.ContinueWatching
 import com.drivecinema.app.core.player.NextEpisode
 import com.drivecinema.app.core.player.PreviousEpisode
 import com.drivecinema.app.theme.DriveCinemaTheme
+import com.drivecinema.app.core.pairing.TvPairingListening
 import com.drivecinema.app.ui.details.DetailsViewModel
 import com.drivecinema.app.ui.details.screenViewModel
 import com.drivecinema.app.ui.navigation.AppNavDisplay
@@ -100,11 +96,18 @@ import com.drivecinema.app.ui.navigation.LibraryActions
 import com.drivecinema.app.ui.navigation.Screen
 import com.drivecinema.app.ui.mobile.home.MobileHomeViewModel
 import com.drivecinema.app.ui.player.PlayerActivity
+import com.drivecinema.app.ui.player.SlowConnectionChoice
+import com.drivecinema.app.ui.player.SlowConnectionDialog
+import com.drivecinema.app.ui.player.START_OVER_POSITION_MS
 import com.drivecinema.app.ui.player.PlayerExit
-import com.drivecinema.app.ui.search.SearchViewModel
 import com.drivecinema.app.ui.mobile.home.AccountUiState
 import android.net.Uri
+import com.drivecinema.app.core.player.AccessTokenProvider
 import com.drivecinema.app.core.skipintro.SkipIntroSetting
+import com.drivecinema.app.ui.player.PreviewSetting
+import com.drivecinema.app.ui.player.Previews
+import com.drivecinema.app.ui.player.newPreviewPlayer
+import com.drivecinema.app.ui.player.playableInPlace
 import com.drivecinema.app.ui.settings.SettingsActions
 import com.drivecinema.app.ui.settings.SettingsUiState
 import com.drivecinema.app.ui.setup.PhonePairingDialog
@@ -116,16 +119,19 @@ import com.drivecinema.app.core.local.SystemDocumentTreeSource
 import com.drivecinema.app.ui.player.PlaybackResolver
 import com.drivecinema.app.ui.player.PlaybackSource
 import com.drivecinema.app.ui.player.ResolvedPlayback
-import com.drivecinema.app.ui.setup.DuplicateReviews
+import com.drivecinema.app.core.local.DuplicateReviews
 import com.drivecinema.app.ui.setup.SetupActions
 import com.drivecinema.app.ui.setup.SetupGuideContent
 import com.drivecinema.app.ui.setup.SetupUiState
-import com.drivecinema.app.ui.setup.SignInOptions
+import com.drivecinema.app.ui.setup.TvPairingCode
 import com.drivecinema.app.ui.setup.TvPairingDialog
 import com.drivecinema.app.ui.setup.LinkedDevicesDialog
 import com.drivecinema.app.ui.setup.LinkedDevicesTexts
 import com.drivecinema.app.ui.player.withStartPosition
+import com.drivecinema.app.ui.collections.CollectionGrouping
+import com.drivecinema.app.ui.search.RecentSearches
 import com.drivecinema.app.ui.tv.setup.TvStorageUnsupportedDialog
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -139,6 +145,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** From `GOOGLE_ANDROID_CLIENT_ID` in local.properties (Milestone J.5; see README "Build with your own keys"). */
         const val GOOGLE_CLIENT_ID = BuildConfig.GOOGLE_ANDROID_CLIENT_ID
+        private const val LIBRARY_REFRESHED_AT = "library_refreshed_at"
     }
 
     private lateinit var credentialStore: AuthCredentialStore
@@ -164,6 +171,8 @@ class MainActivity : ComponentActivity() {
     private val pcStatus = mutableMapOf<String, PcConnection>()
     /** Milestone Q: "Sync with my devices" (watch progress through the Drive app folder). */
     private lateinit var deviceSync: DeviceSyncController
+    /** FEAT-031: the folders asked for here, made on Drive by the PC. */
+    private val folderWishes by lazy { FolderWishes(File(noBackupFilesDir, "folder-wishes.json")) }
     private var hasStartedOnce = false
     private lateinit var localFolderPreferences: LocalFolderPreferences
     private lateinit var tvStorageCapabilityChecker: TvStorageCapabilityChecker
@@ -177,7 +186,8 @@ class MainActivity : ComponentActivity() {
 
     // App navigation (Task M.3: a Navigation 3 back stack, saved across rotation) & UI state
     private lateinit var navigator: AppNavigator
-    private lateinit var searchViewModel: SearchViewModel
+    private val recentSearches by lazy { RecentSearches.from(this) }
+    private val grouping by lazy { CollectionGrouping.from(this) }
     /** Sign-in, folder picker (first run and library switching) and duplicate review state. */
     private val setup = SetupUiState()
 
@@ -193,9 +203,12 @@ class MainActivity : ComponentActivity() {
 
     // Pairing dialog states
     private val showTvPairingDialog = mutableStateOf(false)
+    /** Play was pressed for a title whose PC copy is on a slow connection. */
+    private val slowConnection = mutableStateOf<SlowConnectionChoice?>(null)
     private val tvPairingPin = mutableStateOf("")
     private val tvPairingStatus = mutableStateOf("Ready to pair")
     private val tvPairingAddress = mutableStateOf<String?>(null)
+    @Volatile
     private var tvPairingServer: TvPairingServer? = null
 
     private val showPhonePairingDialog = mutableStateOf(false)
@@ -206,16 +219,12 @@ class MainActivity : ComponentActivity() {
     private val linkedTvs = mutableStateOf<List<DeviceLink>>(emptyList())
     private val linkedPhones = mutableStateOf<List<DeviceLink>>(emptyList())
     private val showLinkedDevicesDialog = mutableStateOf(false)
-    /** The TV's pairing dialog links a phone only (the TV is already signed in). */
-    private val tvPairingLinkOnly = mutableStateOf(false)
 
     /** Opens the phone's "Pair with Android TV" dialog without the previous attempt's error message. */
     private fun openPhonePairingDialog() {
         phonePairingError.value = null
         showPhonePairingDialog.value = true
     }
-
-    private var pendingTvAccount: Account? = null
 
     private val authResultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val dataIntent = result.data
@@ -284,86 +293,6 @@ class MainActivity : ComponentActivity() {
 
     private fun runDeviceSync(trigger: Trigger) {
         lifecycleScope.launch { deviceSync.syncNow(trigger) }
-    }
-
-    private val tvConsentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val account = pendingTvAccount
-        if (result.resultCode == RESULT_OK && account != null) {
-            setup.isAuthLoading.value = true
-            authManager.fetchTvAccessToken(this, account) { exchangeResult ->
-                runOnUiThread {
-                    setup.isAuthLoading.value = false
-                    exchangeResult.fold(
-                        onSuccess = { (accessToken, refreshToken) ->
-                            cachedAccessToken = accessToken
-                            credentialStore.saveCredentials(AuthCredentials(refreshToken = refreshToken, rootFolderId = ""))
-                            setup.authErrorMessage.value = null
-                            loadFoldersAndProceed(accessToken)
-                        },
-                        onFailure = { error ->
-                            AppLog.e("TvSignIn", "Drive token after TV consent failed", error)
-                            setup.authErrorMessage.value = "TV authorization failed: ${error.message}"
-                        }
-                    )
-                }
-            }
-        } else {
-            setup.isAuthLoading.value = false
-            if (result.resultCode != RESULT_OK) {
-                setup.authErrorMessage.value = "Google Drive authorization was not granted"
-            }
-        }
-    }
-
-    private val tvSignInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val dataIntent = result.data
-        if (dataIntent != null) {
-            setup.isAuthLoading.value = true
-            authManager.handleTvSignInResult(this, dataIntent) { exchangeResult ->
-                runOnUiThread {
-                    exchangeResult.fold(
-                        onSuccess = { (accessToken, refreshToken) ->
-                            setup.isAuthLoading.value = false
-                            cachedAccessToken = accessToken
-                            credentialStore.saveCredentials(AuthCredentials(refreshToken = refreshToken, rootFolderId = ""))
-                            setup.authErrorMessage.value = null
-                            loadFoldersAndProceed(accessToken)
-                        },
-                        onFailure = { error ->
-                            if (error is UserRecoverableAuthException) {
-                                val targetAccount = try {
-                                    val task = GoogleSignIn.getSignedInAccountFromIntent(dataIntent)
-                                    val acc = task.getResult(ApiException::class.java)
-                                    acc.account ?: Account(acc.email ?: "", "com.google")
-                                } catch (_: Exception) { null }
-
-                                if (targetAccount != null) {
-                                    pendingTvAccount = targetAccount
-                                    val consentIntent = error.intent
-                                    if (consentIntent != null) {
-                                        tvConsentLauncher.launch(consentIntent)
-                                    } else {
-                                        setup.isAuthLoading.value = false
-                                        setup.authErrorMessage.value = "Missing consent intent for TV authorization"
-                                    }
-                                } else {
-                                    setup.isAuthLoading.value = false
-                                    setup.authErrorMessage.value = "Could not resolve TV Google account"
-                                }
-                            } else {
-                                setup.isAuthLoading.value = false
-                                AppLog.e("TvSignIn", "Google sign-in on the TV failed", error)
-                                setup.authErrorMessage.value = TvSignInErrors.describe(error)
-                            }
-                        }
-                    )
-                }
-            }
-        } else {
-            setup.isAuthLoading.value = false
-            AppLog.w("TvSignIn", "Google sign-in returned no data (result code ${result.resultCode})")
-            setup.authErrorMessage.value = TvSignInErrors.NO_RESULT
-        }
     }
 
     private val localFolderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -436,6 +365,7 @@ class MainActivity : ComponentActivity() {
                 settings.localFolderVideoCounts.value = counts.toMap()
                 settings.isScanningLocalFolders.value = false
             }
+            if (summary.first() > 0) lookUpNewTitles()
             if (announce) {
                 val (found, linked, review, failed) = summary
                 val text = buildString {
@@ -451,7 +381,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openDuplicateReview() {
         lifecycleScope.launch {
-            setup.duplicateReviews.value = withContext(Dispatchers.IO) { DuplicateReviews.load(database.mediaSourceDao()) }
+            setup.duplicateReviews.value = withContext(Dispatchers.IO) { DuplicateReviews.load(database.mediaSourceDao(), database.mediaDao()) }
             navigator.open(Screen.Duplicates)
         }
     }
@@ -460,7 +390,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             setup.duplicateReviews.value = withContext(Dispatchers.IO) {
                 action()
-                DuplicateReviews.load(database.mediaSourceDao())
+                DuplicateReviews.load(database.mediaSourceDao(), database.mediaDao())
             }
         }
     }
@@ -482,7 +412,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppLog.sink = AndroidLogSink
         Perf.tracer = AndroidPerfTracer
-        DebugPerf.installImageLoader(this)
+        AppImageLoader.install(this)
         enableEdgeToEdge()
 
         credentialStore = AuthCredentialStore(this)
@@ -495,7 +425,7 @@ class MainActivity : ComponentActivity() {
             mediaDao = database.mediaDao(),
             syncMetadataDao = database.syncMetadataDao(),
             tmdbClient = tmdbClient,
-            httpClient = driveHttpClient
+            userLists = UserLists(database.userListDao())
         )
         folderSwitcher = LibraryFolderSwitcher(driveGateway, syncEngine, credentialStore)
         val namingCrawler = FolderQueueCrawler(httpClient = driveHttpClient)
@@ -510,7 +440,9 @@ class MainActivity : ComponentActivity() {
                     cachedAccessToken = token
                     namingCrawler.readSeriesFolder(seriesFolderId, token)
                 }
-            }
+            },
+            folderWishes = folderWishes,
+            syncFolders = ::runDeviceSync
         )
         localFolderPreferences = LocalFolderPreferences(this)
         tvStorageCapabilityChecker = SystemTvStorageCapabilityChecker(packageManager)
@@ -530,12 +462,11 @@ class MainActivity : ComponentActivity() {
         isTvDevice = TvDeviceDetector.isTv(this)
         // Milestone D: the TV listens for Play on TV while any of its screens is visible; the phone loads its TVs.
         if (isTvDevice) PlayOnTvReceiver.install(application) else refreshLinkedDevices()
-        setup.signInOptions.value = SignInOptions.forDevice(isTvDevice, SystemPlayServicesChecker(this).isAvailable())
         // Queried once (PackageManager IPC), not on every recomposition of Settings.
         settings.canAddLocalFolders.value = !isTvDevice || tvStorageCapabilityChecker.isOpenDocumentTreeSupported()
 
         val deviceSyncSetting = DeviceSyncSetting(this)
-        val appFolderSync = DeviceSync(database.deviceSyncDao(), AppDataClient(driveHttpClient), deviceSyncSetting.identity(isTvDevice))
+        val appFolderSync = DeviceSync(database.deviceSyncDao(), database.userListDao(), AppDataClient(driveHttpClient), deviceSyncSetting.identity(isTvDevice), folderWishes)
         deviceSync = DeviceSyncController(
             switch = deviceSyncSetting,
             needsPermissionText = if (isTvDevice) DeviceSyncTexts.TV_NEEDS_PAIRING else DeviceSyncTexts.PHONE_NEEDS_PERMISSION,
@@ -549,6 +480,7 @@ class MainActivity : ComponentActivity() {
         // Settings shows the switch and its status line.
         lifecycleScope.launch { deviceSync.enabled.collect { settings.deviceSyncEnabled.value = it } }
         lifecycleScope.launch { deviceSync.status.collect { settings.deviceSyncStatus.value = it } }
+        lifecycleScope.launch { deviceSync.syncListChanges(database.userListDao().lastChangeFlow()) }
         // Back in front (not the first start, which syncs after the library): pick up what other devices played.
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             if (event != Lifecycle.Event.ON_START) return@LifecycleEventObserver
@@ -575,12 +507,11 @@ class MainActivity : ComponentActivity() {
                 database.mediaDao(),
                 initialAccount = initialAccount,
                 continueWatching = ContinueWatching.flow(database),
-                // Only the phone's Library has watch-state chips.
-                watchHistory = if (isTvDevice) kotlinx.coroutines.flow.flowOf(emptyList())
-                else database.mediaSourceDao().getWatchHistoryFlow()
+                watchHistory = database.mediaSourceDao().getWatchHistoryFlow(),
+                userLists = database.userListDao().listsFlow(),
+                listItems = database.userListDao().itemsFlow()
             )
         }
-        searchViewModel = screenViewModel(viewModelStore, SearchViewModel::class.java) { SearchViewModel(database.mediaDao()) }
 
         val root = when {
             creds == null || creds.refreshToken.isEmpty() -> Screen.SignIn
@@ -663,7 +594,14 @@ class MainActivity : ComponentActivity() {
             pairTv = ::openPhonePairingDialog,
             playOnTv = ::playOnTv,
             canPlayOnTv = { !isTvDevice && linkedTvs.value.isNotEmpty() },
-            onHomeReady = ::reportFullyDrawnOnce
+            nextEpisode = { ContinueWatching.nextEpisode(database, it) },
+            previews = Previews(
+                mode = PreviewSetting(this)::mode,
+                newPlayer = { newPreviewPlayer(this, AccessTokenProvider(this, cachedAccessToken)) },
+                resolve = { id -> withContext(Dispatchers.IO) { playbackResolver.resolve(id).playableInPlace() } }
+            ),
+            onHomeReady = ::reportFullyDrawnOnce,
+            lists = ListActions(UserLists(database.userListDao()), lifecycleScope)
         )
     }
 
@@ -683,6 +621,10 @@ class MainActivity : ComponentActivity() {
                 settings.skipIntroEnabled.value = enabled
                 SkipIntroSetting(this).setEnabled(enabled)
             },
+            setPreviewMode = { mode ->
+                settings.previewMode.value = mode
+                PreviewSetting(this).setMode(mode)
+            },
             setDeviceSync = ::onDeviceSyncChange,
             openLinkedDevices = {
                 refreshLinkedDevices()
@@ -693,6 +635,8 @@ class MainActivity : ComponentActivity() {
             openAbout = { navigator.open(Screen.HelpTopic(SetupGuideContent.ABOUT)) },
             onOpen = {
                 settings.skipIntroEnabled.value = SkipIntroSetting(this).isEnabled()
+                settings.previewMode.value = PreviewSetting(this).mode()
+                settings.libraryRefreshedAt.value = libraryPrefs.getLong(LIBRARY_REFRESHED_AT, 0L).takeIf { it > 0L }
                 updatePcRows()
             },
             signOut = ::handleSignOut,
@@ -742,10 +686,13 @@ class MainActivity : ComponentActivity() {
     private val setupActions by lazy {
         SetupActions(
             signIn = ::launchGoogleSignIn,
-            pair = { if (isTvDevice) startTvPairing() else openPhonePairingDialog() },
+            startPairing = { startTvPairing(linkOnly = false) },
+            stopPairing = ::stopTvPairing,
+            popularPosters = { namingDeps.tmdb.popularPosters() },
             openGuide = ::openSetupGuide,
             openHelpTopic = { id -> navigator.open(Screen.HelpTopic(id)) },
             chooseFolder = ::onFolderChosen,
+            lookInside = { folder -> driveGateway.validateStreamingFolder(folder.id, cachedAccessToken).getOrNull() },
             reloadFolders = {
                 val creds = credentialStore.getCredentials()
                 if (creds != null) {
@@ -781,10 +728,7 @@ class MainActivity : ComponentActivity() {
                 BackHandler { showLinkedDevicesDialog.value = false }
             }
             showTvPairingDialog.value -> {
-                BackHandler {
-                    tvPairingServer?.stopServer()
-                    showTvPairingDialog.value = false
-                }
+                BackHandler { stopTvPairing() }
             }
         }
 
@@ -793,7 +737,8 @@ class MainActivity : ComponentActivity() {
                 navigator = navigator,
                 isTv = isTvDevice,
                 homeState = homeViewModel.uiState,
-                searchViewModel = searchViewModel,
+                recentSearches = recentSearches,
+                grouping = grouping,
                 newDetailsViewModel = { DetailsViewModel.from(database) },
                 actions = libraryActions,
                 setup = setup,
@@ -804,17 +749,16 @@ class MainActivity : ComponentActivity() {
                 naming = namingDeps
             )
 
+            slowConnection.value?.let { SlowConnectionDialog(it, onDismiss = { slowConnection.value = null }) }
+
             // TV Pairing Dialog
             if (showTvPairingDialog.value) {
                 TvPairingDialog(
                     pin = tvPairingPin.value,
                     statusText = tvPairingStatus.value,
                     serverAddress = tvPairingAddress.value,
-                    title = if (tvPairingLinkOnly.value) LinkedDevicesTexts.TV_ADD else "Pair with Phone",
-                    onDismissRequest = {
-                        tvPairingServer?.stopServer()
-                        showTvPairingDialog.value = false
-                    }
+                    title = LinkedDevicesTexts.TV_ADD,
+                    onDismissRequest = ::stopTvPairing
                 )
             }
 
@@ -897,22 +841,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchGoogleSignIn() {
-        val signInOptions = setup.signInOptions.value
-        if (!signInOptions.showGoogleSignIn) {
-            // TVs sign in by pairing only (Task J.6); the notice says why.
-            setup.authErrorMessage.value = signInOptions.notice ?: SignInOptions.TV_GOOGLE_SIGN_IN_UNAVAILABLE_NOTICE
-            return
-        }
         try {
             setup.isAuthLoading.value = true
             setup.authErrorMessage.value = null
-            if (isTvDevice) {
-                val intent = authManager.getTvSignInIntent(this)
-                tvSignInLauncher.launch(intent)
-            } else {
-                val intent = authManager.createAuthRequestIntent(this, GOOGLE_CLIENT_ID)
-                authResultLauncher.launch(intent)
-            }
+            val intent = authManager.createAuthRequestIntent(this, GOOGLE_CLIENT_ID)
+            authResultLauncher.launch(intent)
         } catch (e: Exception) {
             setup.isAuthLoading.value = false
             setup.authErrorMessage.value = "Failed to launch sign-in: ${e.message}"
@@ -1157,7 +1090,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
             updatePcRows()
+            if (results.any { it.videosFound > 0 }) lookUpNewTitles()
         }.invokeOnCompletion { settings.pcs.isChecking.value = false }
+    }
+
+    /** TMDB details for titles that came from outside Drive (BUG-035), after a library sync that is still running. */
+    private fun lookUpNewTitles() {
+        lifecycleScope.launch {
+            while (librarySyncJob?.isCompleted == false) librarySyncJob?.join()
+            librarySyncJob = lifecycleScope.launch(Dispatchers.IO) { syncEngine.enrichExistingCatalog() }
+        }
     }
 
     private fun searchPcs() {
@@ -1169,7 +1111,7 @@ class MainActivity : ComponentActivity() {
             pcs.discovered.value = found
             pcs.isSearching.value = false
             if (found.isEmpty()) {
-                pcs.notice.value = PcsNotice("No PC found. Is sharing on there? You can also type its address.", DcBannerKind.Warning)
+                pcs.notice.value = PcsNotice("No PC found. Is Stream on for a folder there? You can also type its address.", DcBannerKind.Warning)
             }
         }
     }
@@ -1193,6 +1135,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val libraryPrefs by lazy { getSharedPreferences(SkipIntroSetting.PREFS, MODE_PRIVATE) }
+
+    /** Settings shows when the library was last read from Drive. */
+    private fun libraryWasRead() {
+        val now = System.currentTimeMillis()
+        libraryPrefs.edit().putLong(LIBRARY_REFRESHED_AT, now).apply()
+        settings.libraryRefreshedAt.value = now
+    }
+
     private fun refreshLibrary() {
         val credentials = credentialStore.getCredentials() ?: return
         if (settings.isRefreshingLibrary.value || credentials.rootFolderId.isEmpty()) return
@@ -1206,6 +1157,7 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { libraryRefresher.refresh(credentials.rootFolderId, token) }
                     .also { span.put("ok", it == LibraryRefreshResult.Refreshed) }
             }
+            if (result == LibraryRefreshResult.Refreshed) libraryWasRead()
             settings.isRefreshingLibrary.value = false
             val message = when (result) {
                 LibraryRefreshResult.Refreshed -> "Library refreshed"
@@ -1236,7 +1188,10 @@ class MainActivity : ComponentActivity() {
                         }
                         if (validation !is FolderValidationResult.Valid) return@syncDrive false
                         syncEngine.executeInitialCrawl(validation.filmsFolderId, validation.seriesFolderId, token, rootFolderId)
-                            .onSuccess { StartupSyncGate.process.markSynced(rootFolderId) }
+                            .onSuccess {
+                                StartupSyncGate.process.markSynced(rootFolderId)
+                                libraryWasRead()
+                            }
                             .also { span.put("ok", it.isSuccess) }
                             .isSuccess
                     },
@@ -1249,20 +1204,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Opens the TV's PIN pairing. Milestone D: every pairing also links the phone for Play on TV; with [linkOnly] (from
-     * Linked phones, the TV already signed in) it only links and keeps the TV's own sign-in.
+     * Starts the TV's PIN pairing, its code on the sign-in screen. Milestone D: every pairing also links the phone for
+     * Play on TV; with [linkOnly] (from Linked phones, the TV already signed in; its code in a dialog) it only links and
+     * keeps the TV's own sign-in.
      */
-    private fun startTvPairing(linkOnly: Boolean = false) {
+    private fun startTvPairing(linkOnly: Boolean) {
+        stopTvPairing()
         val onPhoneLinked = { phone: DeviceLink ->
             val phones = DeviceLinkStore.phones(this)
             phones.save(phone)
             PairingLink.answer(phones.selfId(), DeviceLinkStore.deviceName(this), PlayOnTvReceiver.port)
         }
-        tvPairingLinkOnly.value = linkOnly
         val server = TvPairingServer(this, linkOnly = linkOnly, onPhoneLinked = onPhoneLinked) { creds ->
             runOnUiThread {
                 credentialStore.saveCredentials(creds)
-                showTvPairingDialog.value = false
                 if (creds.rootFolderId.isNotEmpty()) {
                     navigator.resetTo(Screen.Home)
                     triggerBackgroundSync(creds.refreshToken, creds.rootFolderId)
@@ -1277,16 +1232,24 @@ class MainActivity : ComponentActivity() {
         tvPairingPin.value = pin
         tvPairingStatus.value = "Starting pairing server..."
         tvPairingAddress.value = null
-        showTvPairingDialog.value = true
+        if (linkOnly) showTvPairingDialog.value = true else setup.tvPairingCode.value = TvPairingCode(pin)
+
+        /** The code on the sign-in screen, unless a newer one took its place. */
+        fun updateCode(change: (TvPairingCode) -> TvPairingCode) {
+            if (tvPairingServer === server) setup.tvPairingCode.value = setup.tvPairingCode.value?.let(change)
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             server.startServer(
                 pin = pin,
                 onListening = { port ->
+                    // Stopped before it listened: nobody sees this code any more.
+                    if (tvPairingServer !== server) server.stopServer()
                     runOnUiThread {
-                        val ip = server.serverIp ?: "192.168.1.154"
-                        tvPairingAddress.value = if (port == TvPairingServer.DEFAULT_PORT) ip else "$ip:$port"
-                        tvPairingStatus.value = "Listening on Wi-Fi ($ip:$port)..."
+                        val listening = TvPairingListening.of(server.serverIp, port)
+                        tvPairingAddress.value = listening.address
+                        tvPairingStatus.value = listening.status
+                        updateCode { it.copy(address = listening.address, problem = listening.status.takeIf { _ -> listening.address == null }) }
                     }
                 },
                 onSuccess = {
@@ -1300,10 +1263,20 @@ class MainActivity : ComponentActivity() {
                 onError = { err ->
                     runOnUiThread {
                         tvPairingStatus.value = err
+                        updateCode { it.copy(problem = err) }
                     }
                 }
             )
+            runOnUiThread { updateCode { it.copy(isStopped = true) } }
         }
+    }
+
+    private fun stopTvPairing() {
+        val server = tvPairingServer
+        tvPairingServer = null
+        server?.stopServer()
+        showTvPairingDialog.value = false
+        setup.tvPairingCode.value = null
     }
 
     /**
@@ -1341,8 +1314,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val (resolved, neighbours) = Perf.measure("play.resolve") {
                 withContext(Dispatchers.IO) {
-                    val copy = playbackResolver.resolve(mediaItemId, startPosMs)
-                    (if (forcePosition) copy.withStartPosition(startPosMs) else copy) to findEpisodeNeighbours(mediaItemId)
+                    val startOver = startPosMs == START_OVER_POSITION_MS
+                    val copy = playbackResolver.resolve(mediaItemId, startPosMs.coerceAtLeast(0L))
+                    (if (forcePosition || startOver) copy.withStartPosition(startPosMs) else copy) to findEpisodeNeighbours(mediaItemId)
                 }
             }
             if (resolved !is ResolvedPlayback.Playable) firstFrame.put("result", resolved.javaClass.simpleName).end()
@@ -1353,19 +1327,9 @@ class MainActivity : ComponentActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 is ResolvedPlayback.Playable -> startPlayer(resolved, mediaItemId, title, neighbours, firstFrame)
-                is ResolvedPlayback.SlowConnection -> {
-                    // Task I.2 (design §2.6): warn only when needed, and offer the Drive copy when there is one.
-                    val dialog = android.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Slow connection to the PC")
-                        .setMessage(resolved.verdict.message(hasDriveCopy = resolved.fallback != null))
-                        .setNeutralButton("Play from the PC anyway") { _, _ -> startPlayer(resolved.pc, mediaItemId, title, neighbours) }
-                        .setNegativeButton("Cancel", null)
-                    resolved.fallback?.let { fallback ->
-                        dialog.setPositiveButton(if (fallback.source is PlaybackSource.Drive) "Play from Drive" else "Play the other copy") { _, _ ->
-                            startPlayer(fallback, mediaItemId, title, neighbours)
-                        }
-                    }
-                    dialog.show()
+                // Task I.2 (design §2.6): warn only when needed, and offer the Drive copy when there is one.
+                is ResolvedPlayback.SlowConnection -> slowConnection.value = SlowConnectionChoice(resolved) { copy ->
+                    startPlayer(copy, mediaItemId, title, neighbours)
                 }
             }
         }
@@ -1408,12 +1372,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleSignOut() {
-        if (isTvDevice) {
-            try {
-                val client = GoogleSignIn.getClient(this, authManager.buildTvSignInOptions())
-                client.signOut()
-            } catch (_: Exception) {}
-        }
         folderSwitchJob?.cancel()
         librarySyncJob?.cancel()
         setup.isSwitchingLibrary.value = false
@@ -1421,6 +1379,8 @@ class MainActivity : ComponentActivity() {
         cachedAccessToken = ""
         // Milestone Q: the next sign-in is read-only; turning sync on again asks for the app folder.
         deviceSync.disable()
+        folderWishes.clear()
+        libraryPrefs.edit().remove(LIBRARY_REFRESHED_AT).apply()
         homeViewModel.updateAccount(AccountUiState(isConnected = false))
         navigator.resetTo(Screen.SignIn)
     }

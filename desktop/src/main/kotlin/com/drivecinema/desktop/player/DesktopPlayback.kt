@@ -5,6 +5,9 @@ import com.drivecinema.app.core.database.entity.SourceKind
 import com.drivecinema.app.core.host.HostLibrarySync
 import com.drivecinema.app.core.player.NextEpisode
 import com.drivecinema.app.core.player.PlaybackSelector
+import com.drivecinema.app.core.player.PlayerItemInfo
+import com.drivecinema.app.core.player.PreviousEpisode
+import com.drivecinema.desktop.DesktopScreen
 import com.drivecinema.desktop.ui.PlaybackRequest
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +23,8 @@ data class ResolvedRequest(val request: PlaybackRequest, val progressKey: String
 class DesktopPlayback(
     val database: DriveCinemaDatabase,
     private val vlcAvailable: () -> Boolean = { VlcAvailability.prepare() },
+    /** BUG-042: Fedora's VLC without HEVC / E-AC-3 / DTS ([FedoraCodecs]); runs `rpm`, so off the caller's thread too. */
+    private val codecsMissing: () -> Boolean = { FedoraCodecs.isMissing },
     // resolve() is called from Compose (the UI thread); the libVLC search blocks, and on Windows without VLC it is
     // slow enough to freeze the window (F.11), so it never runs on the caller's thread.
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -29,12 +34,21 @@ class DesktopPlayback(
     private val selector = PlaybackSelector(database.mediaSourceDao())
 
     /** (catalog ID, player title) of the episode after [itemId], or null for films and last episodes. */
-    suspend fun nextEpisode(itemId: String): Pair<String, String>? {
+    suspend fun nextEpisode(itemId: String): Pair<String, String>? = NextEpisode.find(database.mediaDao(), itemId)
+
+    /** The same for the episode before it; null for films and first episodes. */
+    suspend fun previousEpisode(itemId: String): Pair<String, String>? = PreviousEpisode.find(database.mediaDao(), itemId)
+
+    /** What the player says about a title: its names, and the copy under [sourceKey] (the best known one without it). */
+    suspend fun info(itemId: String, sourceKey: String? = null): PlayerItemInfo? =
+        withContext(ioDispatcher) { PlayerItemInfo.find(database.mediaDao(), database.mediaSourceDao(), itemId, sourceKey) }
+
+    /** The page Details and the end screen lead to: the episode's series, or the film. */
+    suspend fun page(itemId: String): DesktopScreen? {
         val dao = database.mediaDao()
-        val seriesId = dao.getMediaItemById(itemId)?.seriesId ?: return null
-        val next = NextEpisode.after(dao.getEpisodesForSeries(seriesId), itemId) ?: return null
-        val seriesTitle = dao.getSeriesById(seriesId)?.title.orEmpty()
-        return next.id to NextEpisode.label(seriesTitle, next)
+        val item = dao.getMediaItemById(itemId) ?: return null
+        val series = item.seriesId?.let { dao.getSeriesById(it) }
+        return if (series != null) DesktopScreen.SeriesDetails(series.id, series.title) else DesktopScreen.MovieDetails(item.id, item.title)
     }
 
     suspend fun resolve(
@@ -45,6 +59,7 @@ class DesktopPlayback(
         slowChoice: SlowChoice = SlowChoice.ASK
     ): ResolvedRequest {
         if (!withContext(ioDispatcher) { vlcAvailable() }) return ResolvedRequest(PlaybackRequest.VlcMissing, null)
+        if (withContext(ioDispatcher) { codecsMissing() }) return ResolvedRequest(PlaybackRequest.CodecsMissing, null)
         val candidates = selector.candidates(itemId)
         if (candidates.isEmpty()) return unavailable("This title is not available right now. Refresh the library and try again.")
         // Best copy first (local, another PC, Drive); a copy that can't play right now falls through to the next.

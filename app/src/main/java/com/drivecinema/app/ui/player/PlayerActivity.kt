@@ -3,6 +3,7 @@ package com.drivecinema.app.ui.player
 import androidx.lifecycle.lifecycleScope
 import com.drivecinema.app.core.host.HostConnections
 import com.drivecinema.app.core.player.NextEpisode
+import com.drivecinema.app.core.player.PlayerItemInfo
 import com.drivecinema.app.core.player.PreviousEpisode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -13,7 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.drivecinema.app.core.auth.GoogleAuthManager
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.getInstance
 import com.drivecinema.app.core.logging.DebugPerf
@@ -21,15 +21,16 @@ import com.drivecinema.app.core.logging.Perf
 import com.drivecinema.app.core.logging.PerfSpan
 import com.drivecinema.app.core.player.PlaybackDataSourceFactory
 import com.drivecinema.app.core.player.PlaybackProgressTracker
-import com.drivecinema.app.core.player.TokenProvider
-import com.drivecinema.app.core.security.AuthCredentialStore
+import com.drivecinema.app.core.player.AccessTokenProvider
 import com.drivecinema.app.core.skipintro.AndroidSkipIntro
-import com.drivecinema.app.core.skipintro.IntroTimes
+import com.drivecinema.app.core.skipintro.EpisodeSegments
+import com.drivecinema.app.core.skipintro.NextEpisodeWindow
 import com.drivecinema.app.core.skipintro.SkipIntroEpisodes
 import com.drivecinema.app.core.skipintro.SkipIntroKeyAction
 import com.drivecinema.app.core.skipintro.SkipIntroKeys
 import com.drivecinema.app.core.skipintro.SkipIntroSetting
 import com.drivecinema.app.core.skipintro.SkipIntroWindow
+import com.drivecinema.app.theme.DriveCinemaTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 
@@ -58,13 +59,10 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var player: ExoPlayer? = null
-    private lateinit var credentialStore: AuthCredentialStore
+    /** Owns audio track selection and audio decoder recovery for [player]. */
+    private var audioRecovery: PlayerAudioRecovery? = null
     private lateinit var progressTracker: PlaybackProgressTracker
     private var currentFileId: String = ""
-    private val authManager = GoogleAuthManager()
-    // Written by the token refresh callback, read on ExoPlayer's loader thread (report F-11).
-    @Volatile
-    private var cachedAccessToken: String = ""
     private val isControlsVisible = androidx.compose.runtime.mutableStateOf(true)
     private val lastInteractionTimeMs = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis())
     private var nextEpisodeId: String? = null
@@ -85,17 +83,23 @@ class PlayerActivity : ComponentActivity() {
     private var techSavedFor: String? = null
     /** Task M.0: ends at the first rendered video frame. */
     private var firstFrameSpan: PerfSpan? = null
-    /** Milestone O: the playing copy's intro, once known; hidden with Back for that intro. Reset per copy. */
-    private val introTimes = androidx.compose.runtime.mutableStateOf<IntroTimes?>(null)
+    /** Milestone O, FEAT-018: the playing copy's intro and credits, once known; each button can be hidden with Back. Reset per copy. */
+    private val segments = androidx.compose.runtime.mutableStateOf(EpisodeSegments())
     private val introDismissed = androidx.compose.runtime.mutableStateOf(false)
-    /** Task P.8: the open audio or subtitle panel; the remote's Back closes it before anything else. */
-    private val trackPanel = androidx.compose.runtime.mutableStateOf<TrackPanelKind?>(null)
-    private var introJob: Job? = null
+    private val nextPromptDismissed = androidx.compose.runtime.mutableStateOf(false)
+    /** The open Subtitles, Audio or Details menu; the remote's Back closes it before anything else. */
+    private val openMenu = androidx.compose.runtime.mutableStateOf<PlayerMenuKind?>(null)
+    /** Until the copy is ready to play; a new episode loads again. */
+    private val isLoading = androidx.compose.runtime.mutableStateOf(true)
+    /** False while the loading screen, a message or the end screen stands in for the controls: Back leaves the player then. */
+    private var controlsAvailable = true
+    private val infoState = androidx.compose.runtime.mutableStateOf<PlayerItemInfo?>(null)
+    private val nextInfoState = androidx.compose.runtime.mutableStateOf<PlayerItemInfo?>(null)
+    private var segmentsJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        credentialStore = AuthCredentialStore(this)
         val db = DriveCinemaDatabase.getInstance(this)
         progressTracker = PlaybackProgressTracker(db.playbackProgressDao())
 
@@ -110,65 +114,30 @@ class PlayerActivity : ComponentActivity() {
         currentFileId = fileId
         titleState.value = intent.getStringExtra(EXTRA_TITLE) ?: "Streaming"
         mediaKey.value = fileId
-        val startPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
+        // BUG-015: a given 0 means the start. Without the extra, or when Android restores the player, the copy's own resume point counts.
+        val startPositionMs = if (savedInstanceState == null && intent.hasExtra(EXTRA_START_POSITION_MS)) {
+            intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
+        } else {
+            null
+        }
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID)
         nextEpisodeTitleState.value = intent.getStringExtra(EXTRA_NEXT_EPISODE_TITLE)
         previousEpisodeId = intent.getStringExtra(EXTRA_PREVIOUS_EPISODE_ID)
         previousEpisodeTitleState.value = intent.getStringExtra(EXTRA_PREVIOUS_EPISODE_TITLE)
         currentMediaItemId.value = intent.getStringExtra(EXTRA_MEDIA_ITEM_ID)
-        cachedAccessToken = intent.getStringExtra(EXTRA_ACCESS_TOKEN) ?: ""
         if (intent.hasExtra(EXTRA_PERF_START_NANOS)) {
             firstFrameSpan = Perf.resume("play.firstFrame", intent.getLongExtra(EXTRA_PERF_START_NANOS, 0L), intent.getIntExtra(EXTRA_PERF_COOKIE, 0))
                 .put("source", source?.javaClass?.simpleName ?: "none")
         }
 
-        val tokenProvider = object : TokenProvider {
-            override fun getAccessToken(): String {
-                if (cachedAccessToken.isNotEmpty()) return cachedAccessToken
-                return forceRefresh()
-            }
-
-            @Synchronized
-            override fun forceRefresh(): String {
-                val creds = credentialStore.getCredentials()
-                if (creds != null && creds.refreshToken.isNotEmpty()) {
-                    var token = ""
-                    val latch = java.util.concurrent.CountDownLatch(1)
-                    authManager.refreshAccessToken(
-                        this@PlayerActivity,
-                        com.drivecinema.app.MainActivity.GOOGLE_CLIENT_ID,
-                        creds.refreshToken
-                    ) { result ->
-                        result.fold(
-                            onSuccess = { refreshedToken ->
-                                token = refreshedToken
-                                cachedAccessToken = refreshedToken
-                                android.util.Log.i(TAG, "Access token refreshed successfully")
-                            },
-                            onFailure = { error ->
-                                android.util.Log.e(TAG, "Token refresh failed: ${error.message}", error)
-                            }
-                        )
-                        latch.countDown()
-                    }
-                    try {
-                        latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
-                    } catch (e: InterruptedException) {
-                        android.util.Log.e(TAG, "Token refresh interrupted", e)
-                    }
-                    if (token.isNotEmpty()) {
-                        return token
-                    }
-                }
-                return cachedAccessToken
-            }
-        }
+        val tokenProvider = AccessTokenProvider(this, intent.getStringExtra(EXTRA_ACCESS_TOKEN) ?: "")
 
         val dataSourceFactory = PlaybackDataSourceFactory.create(this, tokenProvider, baseClient = DebugPerf.httpClient("player"))
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
 
-        val renderersFactory = PlayerRenderers.create(this)
+        val softwareAudio = PlayerRenderers.softwareAudio(this)
+        val renderersFactory = PlayerRenderers.create(this, softwareAudio)
 
         val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this).apply {
             setParameters(
@@ -238,30 +207,12 @@ class PlayerActivity : ComponentActivity() {
                                 )
                             }
                         }
-
-                        when (val result = AudioTrackHelper.resolveAudioTracks(this@apply, tracks)) {
-                            is AudioSelectionResult.SupportedTrackSelected -> {
-                                android.util.Log.i(TAG, "Audio track resolved: supported track selected -> ${result.track.label}")
-                            }
-                            is AudioSelectionResult.NoSupportedTrack -> {
-                                android.util.Log.w(TAG, "Audio track resolved: NO supported tracks found on this device! Audio rendering disabled to prevent crash.")
-                            }
-                            is AudioSelectionResult.NoAudioTracks -> {
-                                android.util.Log.i(TAG, "No audio tracks present in media.")
-                            }
-                        }
                     }
 
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         android.util.Log.e(TAG, "Playback error [errorCode=${error.errorCode}, name=${error.errorCodeName}]: ${error.message}", error)
-                        // A video decoder failure is shown by MinimalPlayerView; only audio failures are recovered here.
-                        if (VideoTrackHelper.classifyDecoderFailure(error) == DecoderFailure.AUDIO) {
-                            android.util.Log.w(TAG, "Audio decoder failed in PlayerActivity; disabling audio and recovering video playback", error)
-                            AudioTrackHelper.disableAudio(this@apply)
-                            prepare()
-                            play()
-                            return
-                        }
+                        // Audio decoder failures are recovered by PlayerAudioRecovery; video ones are shown by the view.
+                        if (VideoTrackHelper.classifyDecoderFailure(error) == DecoderFailure.AUDIO) return
 
                         var cause: Throwable? = error.cause
                         var depth = 1
@@ -285,8 +236,14 @@ class PlayerActivity : ComponentActivity() {
             }
 
         player = exoPlayer
+        val recovery = PlayerAudioRecovery(exoPlayer, softwareAudio)
+        audioRecovery = recovery
+        exoPlayer.addListener(recovery)
         exoPlayer.addListener(object : androidx.media3.common.Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) = saveTechOnce(exoPlayer)
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_READY) isLoading.value = false
+                saveTechOnce(exoPlayer)
+            }
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = saveTechOnce(exoPlayer)
         })
         // The player has no other item yet, so tracking can start before the copy is set (F-01 relies on it).
@@ -296,47 +253,89 @@ class PlayerActivity : ComponentActivity() {
         if (source != null) {
             lifecycleScope.launch {
                 loadMedia(exoPlayer, source, startPositionMs)
-                startIntroLookup(exoPlayer, fileId)
+                startSegmentLookup(exoPlayer, fileId)
             }
         }
 
+        loadInfo()
+
         val isTv = com.drivecinema.app.core.device.TvDeviceDetector.isTv(this)
         setContent {
-            // Keyed by the playing copy: an episode swapped in by Next Episode starts with fresh player-view state.
-            androidx.compose.runtime.key(mediaKey.value) { MinimalPlayerView(
-                isTv = isTv,
-                player = exoPlayer,
-                title = titleState.value,
-                nextEpisodeTitle = nextEpisodeTitleState.value,
-                controlsVisible = isControlsVisible.value,
-                onControlsVisibilityChange = { isControlsVisible.value = it },
-                lastInteractionTimeMs = lastInteractionTimeMs.longValue,
-                onUserInteraction = { lastInteractionTimeMs.longValue = System.currentTimeMillis() },
-                onNextEpisodeClick = { playNextEpisode() },
-                previousEpisodeTitle = previousEpisodeTitleState.value,
-                onPreviousEpisodeClick = { playPreviousEpisode() },
-                onDetailsClick = if (currentMediaItemId.value.isNullOrEmpty()) null else ({ openDetails() }),
-                onBackPressed = { finish() },
-                skipIntro = introTimes.value,
-                skipIntroDismissed = introDismissed.value,
-                onSkipIntro = { skipIntro(exoPlayer) },
-                onHideSkipIntro = { introDismissed.value = true },
-                trackPanel = trackPanel
-            ) }
+            DriveCinemaTheme(isTv = isTv) {
+                // Keyed by the playing copy: an episode swapped in by Next Episode starts with fresh player-view state.
+                androidx.compose.runtime.key(mediaKey.value) { MinimalPlayerView(
+                    isTv = isTv,
+                    player = exoPlayer,
+                    title = titleState.value,
+                    nextEpisodeTitle = nextEpisodeTitleState.value,
+                    controlsVisible = isControlsVisible.value,
+                    onControlsVisibilityChange = { isControlsVisible.value = it },
+                    lastInteractionTimeMs = lastInteractionTimeMs.longValue,
+                    onUserInteraction = { lastInteractionTimeMs.longValue = System.currentTimeMillis() },
+                    onNextEpisodeClick = { playNextEpisode() },
+                    previousEpisodeTitle = previousEpisodeTitleState.value,
+                    onPreviousEpisodeClick = { playPreviousEpisode() },
+                    onOpenPage = if (currentMediaItemId.value.isNullOrEmpty()) null else ({ openDetails() }),
+                    info = infoState.value,
+                    nextInfo = nextInfoState.value,
+                    onWatchAgain = { watchAgain(exoPlayer) },
+                    isLoading = isLoading.value,
+                    onControlsAvailableChange = { controlsAvailable = it },
+                    onBackPressed = { finish() },
+                    skipIntro = segments.value.intro,
+                    skipIntroDismissed = introDismissed.value,
+                    onSkipIntro = { skipIntro(exoPlayer) },
+                    onHideSkipIntro = { introDismissed.value = true },
+                    outro = segments.value.outro,
+                    nextPromptDismissed = nextPromptDismissed.value,
+                    onHideNextPrompt = { nextPromptDismissed.value = true },
+                    openMenu = openMenu,
+                    unsupportedAudioMessage = recovery.bannerMessage,
+                    onDismissAudioBanner = { recovery.dismissBanner() }
+                ) }
+            }
         }
     }
 
+    /** What Details and the end screen say about this title and the next one; read again once the copy's own facts are saved. */
+    private fun loadInfo() {
+        val itemId = currentMediaItemId.value
+        val nextId = nextEpisodeId
+        val sourceKey = currentFileId
+        lifecycleScope.launch {
+            val db = DriveCinemaDatabase.getInstance(this@PlayerActivity)
+            val (info, nextInfo) = withContext(Dispatchers.IO) {
+                itemId?.let { PlayerItemInfo.find(db.mediaDao(), db.mediaSourceDao(), it, sourceKey) } to
+                    nextId?.let { PlayerItemInfo.find(db.mediaDao(), db.mediaSourceDao(), it) }
+            }
+            if (currentFileId != sourceKey) return@launch
+            infoState.value = info
+            nextInfoState.value = nextInfo
+        }
+    }
+
+    private fun watchAgain(exoPlayer: ExoPlayer) {
+        exoPlayer.seekTo(0L)
+        exoPlayer.play()
+        introDismissed.value = false
+        nextPromptDismissed.value = false
+        isControlsVisible.value = true
+        lastInteractionTimeMs.longValue = System.currentTimeMillis()
+    }
+
     /**
-     * Milestone O: looks up the intro of the copy that just started, without delaying playback. Waits for the
+     * Milestone O, FEAT-018: looks up the intro and credits of the copy that just started, without delaying playback. Waits for the
      * player's own length (the services match on it), else uses the length saved for the copy. Nothing is sent
      * when the setting is off, for films, or when the copy changes in the meantime (Next Episode).
      */
-    private fun startIntroLookup(exoPlayer: ExoPlayer, key: String) {
-        introJob?.cancel()
-        introTimes.value = null
+    private fun startSegmentLookup(exoPlayer: ExoPlayer, key: String) {
+        segmentsJob?.cancel()
+        segments.value = EpisodeSegments()
         introDismissed.value = false
+        nextPromptDismissed.value = false
         if (key.isEmpty()) return
-        introJob = lifecycleScope.launch {
+        val hasNext = !nextEpisodeId.isNullOrEmpty()
+        segmentsJob = lifecycleScope.launch {
             val db = DriveCinemaDatabase.getInstance(this@PlayerActivity)
             val (episode, savedLengthMs) = withContext(Dispatchers.IO) {
                 if (!SkipIntroSetting(this@PlayerActivity).isEnabled()) return@withContext null to null
@@ -352,37 +351,42 @@ class PlayerActivity : ComponentActivity() {
                 lengthMs = exoPlayer.duration
             }
             if (lengthMs <= 0) lengthMs = savedLengthMs ?: return@launch
-            val intro = AndroidSkipIntro.lookup(this@PlayerActivity).find(episode.request(lengthMs))
-            if (mediaKey.value == key) introTimes.value = intro
+            val found = AndroidSkipIntro.lookup(this@PlayerActivity).findSegments(episode.request(lengthMs, wantsOutro = hasNext))
+            if (mediaKey.value == key) segments.value = found
         }
     }
 
     private fun skipIntro(exoPlayer: ExoPlayer) {
-        val intro = introTimes.value ?: return
+        val intro = segments.value.intro ?: return
         exoPlayer.seekTo(SkipIntroWindow.seekTarget(intro))
         lastInteractionTimeMs.longValue = System.currentTimeMillis()
     }
 
     private fun isSkipIntroShowing(): Boolean {
-        val intro = introTimes.value ?: return false
+        val intro = segments.value.intro ?: return false
         val exoPlayer = player ?: return false
         return exoPlayer.playbackState != androidx.media3.common.Player.STATE_ENDED &&
             SkipIntroWindow.isVisible(intro, exoPlayer.currentPosition, introDismissed.value)
     }
 
+    /** FEAT-018: "Next episode" over the bare picture; the view draws it by the same rule. */
+    private fun isNextPromptShowing(): Boolean {
+        val exoPlayer = player ?: return false
+        return !nextEpisodeId.isNullOrEmpty() &&
+            NextEpisodeWindow.isVisible(segments.value.outro, exoPlayer.currentPosition, exoPlayer.duration, nextPromptDismissed.value)
+    }
+
     /**
-     * Opens [source] at [startPositionMs] (0 = this copy's own resume point). Used at start and when Next Episode
-     * swaps the video in place (F-29).
+     * Opens [source] at [startPositionMs]; null = this copy's own resume point. A resolved title always gives its position,
+     * because this copy's own can be older than what was watched on another copy (BUG-015). Used at start and when Next
+     * Episode swaps the video in place (F-29).
      */
-    private suspend fun loadMedia(exoPlayer: ExoPlayer, source: PlaybackSource, startPositionMs: Long) {
+    private suspend fun loadMedia(exoPlayer: ExoPlayer, source: PlaybackSource, startPositionMs: Long?) {
         // Report F-39: the saved resume point is read off the main thread (it used to block it with runBlocking).
-        val resumeTarget = if (startPositionMs > 0L) {
-            startPositionMs
-        } else {
-            progressTracker.getResumePosition(source.progressKey)
-        }
+        val resumeTarget = startPositionMs?.coerceAtLeast(0L) ?: progressTracker.getResumePosition(source.progressKey)
 
         // An earlier episode may have had its audio switched off after a decoder failure, or its own track choices.
+        audioRecovery?.reset()
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, false)
             .clearOverrides()
@@ -430,6 +434,7 @@ class PlayerActivity : ComponentActivity() {
                     tech.audioCodec, tech.audioChannels, tech.frameRate, tech.isHdr
                 )
             }.onFailure { android.util.Log.w(TAG, "Couldn't save the copy's details", it) }
+            withContext(Dispatchers.Main) { if (currentFileId == key) loadInfo() }
         }
     }
 
@@ -496,7 +501,10 @@ class PlayerActivity : ComponentActivity() {
             val source = playable.source
             currentFileId = source.progressKey
             mediaKey.value = source.progressKey
-            trackPanel.value = null // the new episode has its own tracks
+            openMenu.value = null // the new episode has its own tracks
+            isLoading.value = true
+            infoState.value = null
+            nextInfoState.value = null
             currentMediaItemId.value = targetId
             titleState.value = targetTitle ?: titleState.value
             nextEpisodeId = following?.first
@@ -505,9 +513,10 @@ class PlayerActivity : ComponentActivity() {
             previousEpisodeTitleState.value = preceding?.second
             isControlsVisible.value = true
             lastInteractionTimeMs.longValue = System.currentTimeMillis()
+            loadInfo()
             loadMedia(exoPlayer, source, playable.resumePositionMs)
             progressTracker.attach(exoPlayer, source.progressKey)
-            startIntroLookup(exoPlayer, source.progressKey)
+            startSegmentLookup(exoPlayer, source.progressKey)
             switchingEpisode = false
         }
     }
@@ -543,11 +552,11 @@ class PlayerActivity : ComponentActivity() {
         if (keyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
             val keyCode = keyEvent.keyCode
 
-            // Task P.8: an open track panel takes OK and the D-pad; Back closes it (focus returns to its button).
-            if (trackPanel.value != null) {
+            // An open menu takes OK and the D-pad; Back closes it (focus returns to its button).
+            if (openMenu.value != null) {
                 lastInteractionTimeMs.longValue = System.currentTimeMillis()
                 if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
-                    trackPanel.value = null
+                    openMenu.value = null
                     return true
                 }
                 if (mediaActionFor(keyCode) == null) {
@@ -555,16 +564,24 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            // 0. Milestone O: with the controls hidden, OK skips the intro and Back hides the button.
-            val skipAction = SkipIntroKeys.action(
-                isOk = keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                    keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
-                    keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
-                isBack = keyCode == android.view.KeyEvent.KEYCODE_BACK,
-                controlsVisible = isControlsVisible.value,
-                buttonVisible = isSkipIntroShowing()
-            )
-            when (skipAction) {
+            // 0. Milestone O, FEAT-018: with the controls hidden, OK skips the intro or plays the next episode, and Back
+            // hides that button. The two are never there together: an intro ends in the first half.
+            val isOk = keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+                keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+            val isBack = keyCode == android.view.KeyEvent.KEYCODE_BACK
+            when (SkipIntroKeys.action(isOk, isBack, isControlsVisible.value, controlsAvailable && isNextPromptShowing())) {
+                SkipIntroKeyAction.SKIP -> {
+                    playNextEpisode()
+                    return true
+                }
+                SkipIntroKeyAction.HIDE -> {
+                    nextPromptDismissed.value = true
+                    return true
+                }
+                null -> Unit
+            }
+            when (SkipIntroKeys.action(isOk, isBack, isControlsVisible.value, controlsAvailable && isSkipIntroShowing())) {
                 SkipIntroKeyAction.SKIP -> {
                     player?.let { skipIntro(it) }
                     return true
@@ -597,7 +614,7 @@ class PlayerActivity : ComponentActivity() {
 
             // 2. Hardware BACK Key Handling: if controls are visible, hide them first; otherwise exit
             if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
-                if (isControlsVisible.value) {
+                if (isControlsVisible.value && controlsAvailable) {
                     isControlsVisible.value = false
                     return true
                 }
@@ -606,7 +623,7 @@ class PlayerActivity : ComponentActivity() {
 
             // 3. Navigation Keys (DPAD, Enter, Select, Space, gamepad A)
             if (RemoteKeyMapper.isNavigationKey(keyCode)) {
-                if (!isControlsVisible.value) {
+                if (!isControlsVisible.value && controlsAvailable) {
                     isControlsVisible.value = true
                     lastInteractionTimeMs.longValue = System.currentTimeMillis()
                     return true

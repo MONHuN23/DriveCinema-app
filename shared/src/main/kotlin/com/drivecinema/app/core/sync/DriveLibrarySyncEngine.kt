@@ -4,49 +4,37 @@ import com.drivecinema.app.core.logging.AppLog
 import com.drivecinema.app.core.logging.Perf
 import com.drivecinema.app.core.database.dao.MediaDao
 import com.drivecinema.app.core.database.dao.SyncMetadataDao
+import com.drivecinema.app.core.database.dao.TitleWithoutDetails
+import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.SyncMetadataEntity
+import com.drivecinema.app.core.browse.MIN_COLLECTION_FILMS
+import com.drivecinema.app.core.lists.UserLists
+import com.drivecinema.app.core.metadata.TmdbClient
+import com.drivecinema.app.core.metadata.TmdbEpisodeSource
+import com.drivecinema.app.core.metadata.TmdbHttpException
+import com.drivecinema.app.core.player.LocalIds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
-
-data class DriveChange(
-    val fileId: String,
-    val removed: Boolean = false,
-    val trashed: Boolean = false,
-    val name: String? = null,
-    val mimeType: String? = null,
-    val parents: List<String> = emptyList()
-)
-
-sealed interface SyncAction {
-    data class Upsert(val change: DriveChange) : SyncAction
-    data class MarkDeleted(val fileId: String) : SyncAction
-    data object Ignore : SyncAction
-}
 
 class DriveLibrarySyncEngine(
     private val crawler: FolderQueueCrawler,
     private val mediaDao: MediaDao,
     private val syncMetadataDao: SyncMetadataDao,
-    private val tmdbClient: com.drivecinema.app.core.metadata.TmdbClient? = null,
-    private val httpClient: OkHttpClient = OkHttpClient(),
-    private val baseUrl: String = "https://www.googleapis.com/drive/v3",
-    private val clock: () -> Long = System::currentTimeMillis
+    private val tmdbClient: TmdbClient? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val userLists: UserLists? = null
 ) {
     // Serialises catalog writes so a stale crawl can never interleave with a library switch.
     private val catalogWriteMutex = Mutex()
+    private val enrichMutex = Mutex()
 
     companion object {
-        const val SYNC_TOKEN_KEY = "DRIVE_CHANGES_PAGE_TOKEN"
         private const val TAG = "DriveLibrarySyncEngine"
 
         /**
@@ -64,6 +52,15 @@ class DriveLibrarySyncEngine(
         /** A "no match" is asked again after a week: TMDB may have added the title by then. */
         const val TMDB_NO_MATCH_RETRY_MS = 7L * 24 * 60 * 60 * 1000
 
+        /**
+         * `sync_metadata` rows `TMDB_NO_LANGUAGE|series|<id>|<tmdbId>`: TMDB has no original language for that match,
+         * so the backfill doesn't ask again (FEAT-001). Films have `detailsTmdbId` for this.
+         */
+        const val TMDB_NO_LANGUAGE_PREFIX = "TMDB_NO_LANGUAGE|"
+
+        /** Titles the details backfill asks for in one pass, one request each; a larger library continues on the next pass. */
+        const val DETAILS_BACKFILL_LIMIT = 100
+
         /** `sync_metadata` row whose token is the [SERIES_MATCHING_VERSION] the stored series matches were made with. */
         const val SERIES_MATCHING_KEY = "TMDB_SERIES_MATCHING"
 
@@ -72,26 +69,9 @@ class DriveLibrarySyncEngine(
          * names, and forgets the series "no match" answers (F-48: the desktop kept an older build's "no match" for
          * "One Piece Anime" for a week after F-43, and a series matched by older rules keeps them until it's renamed).
          * 2: F-43 (anime, arcs, running numbers) and F-48 (bare TMDB entries).
+         * 3: BUG-025 (a "Season 02" folder of a show TMDB keeps in one season).
          */
-        const val SERIES_MATCHING_VERSION = "2"
-
-        fun determineAction(change: DriveChange, parentScope: Set<String>): SyncAction {
-            if (change.removed || change.trashed) {
-                return SyncAction.MarkDeleted(change.fileId)
-            }
-
-            if (change.parents.isNotEmpty() && change.parents.none { it in parentScope }) {
-                return SyncAction.MarkDeleted(change.fileId)
-            }
-
-            if (FolderQueueCrawler.isVideo(change.mimeType, change.name) ||
-                FolderQueueCrawler.isFolder(change.mimeType)
-            ) {
-                return SyncAction.Upsert(change)
-            }
-
-            return SyncAction.Ignore
-        }
+        const val SERIES_MATCHING_VERSION = "3"
     }
 
     /**
@@ -139,8 +119,6 @@ class DriveLibrarySyncEngine(
             // Enrich all unenriched catalog items with TMDB metadata
             enrichExistingCatalog()
 
-            // Task N.1: no `changes/startPageToken` request any more (one Drive request, ~0.4 s, per sync): only
-            // [syncIncrementalChanges] read the token, and nothing calls it.
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -172,8 +150,6 @@ class DriveLibrarySyncEngine(
                 currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) {
                     mediaDao.replaceVisibleLibrary(library.movies, library.series, library.episodes, libraryRootId = rootFolderId, fileInfo = library.fileInfo)
-                    // The previous library's Changes page token (never used since N.1) must not outlive the switch.
-                    syncMetadataDao.clearMetadata(SYNC_TOKEN_KEY)
                     onCommitted()
                 }
             }
@@ -195,17 +171,90 @@ class DriveLibrarySyncEngine(
         syncMetadataDao.setMetadata(SyncMetadataEntity(TMDB_NO_MATCH_PREFIX + key, syncToken = null, lastSyncTimestamp = clock()))
     }
 
-    suspend fun enrichExistingCatalog(): Result<Int> {
-        val tmdb = tmdbClient ?: return Result.success(0)
+    /**
+     * Asks TMDB for the details of matched titles that don't have them yet (FEAT-001, FEAT-017), one request each.
+     * An error is not an answer: the title is asked again on the next pass.
+     */
+    private suspend fun backfillDetails(tmdb: TmdbClient, movies: List<TitleWithoutDetails>, series: List<TitleWithoutDetails>): Int {
+        if (movies.isEmpty() && series.isEmpty()) return 0
+        val noLanguage = syncMetadataDao.getKeysWithPrefix(TMDB_NO_LANGUAGE_PREFIX).toSet()
+        fun noLanguageKey(title: TitleWithoutDetails) = "${TMDB_NO_LANGUAGE_PREFIX}series|${title.id}|${title.tmdbId}"
+        val asked = movies.map { it to true } + series.filter { noLanguageKey(it) !in noLanguage }.map { it to false }
+        var filled = 0
+        for ((title, isMovie) in asked.take(DETAILS_BACKFILL_LIMIT)) {
+            val answer = if (isMovie) tmdb.getMovieDetails(title.tmdbId) else tmdb.getTvDetails(title.tmdbId)
+            if (endsPass(answer)) break
+            val meta = answer.getOrNull() ?: continue
+            val countries = meta.originCountries.joinToString(",").ifEmpty { null }
+            if (isMovie) {
+                // The collection first: a film never points to one that isn't stored.
+                meta.collection?.let { mediaDao.saveCollection(it.id, it.name, it.posterPath, it.backdropPath) }
+                mediaDao.setMovieDetails(
+                    title.id, title.tmdbId, meta.originalLanguage, countries, meta.runtimeSeconds, meta.releaseDate, meta.collection?.id
+                )
+            } else {
+                mediaDao.setSeriesOrigin(title.id, title.tmdbId, meta.originalLanguage, countries)
+                if (meta.originalLanguage == null) {
+                    syncMetadataDao.setMetadata(SyncMetadataEntity(noLanguageKey(title), syncToken = null, lastSyncTimestamp = clock()))
+                    continue
+                }
+            }
+            filled++
+        }
+        return filled
+    }
+
+    /** The description of each collection the library shows, asked once. */
+    private suspend fun fillCollectionOverviews(tmdb: TmdbClient) {
+        for (id in mediaDao.getCollectionsWithoutOverview(MIN_COLLECTION_FILMS).take(DETAILS_BACKFILL_LIMIT)) {
+            val answer = tmdb.getCollectionOverview(id)
+            if (endsPass(answer)) break
+            if (answer.isSuccess) mediaDao.setCollectionOverview(id, answer.getOrNull(), clock())
+        }
+    }
+
+    /** Unreachable, a refused key or too many requests: the other titles would fail too. */
+    private fun endsPass(answer: Result<*>): Boolean = when (val error = answer.exceptionOrNull()) {
+        is TmdbHttpException -> error.code == 401 || error.code == 429
+        else -> error is IOException
+    }
+
+    /** The "no match" key of a series' [episodes] TMDB says nothing about; another episode makes it another key. */
+    private fun undescribedKey(seriesId: String, episodes: List<MediaItemEntity>) =
+        "episodes|$seriesId|" + episodes.map { "${it.id}|${it.seasonNumber}|${it.episodeNumber}" }.sorted().hashCode()
+
+    /** Notes whether a request failed, which the episode matcher takes for "nothing there"; a 404 is an answer. */
+    private class WatchedSource(private val tmdb: TmdbEpisodeSource) : TmdbEpisodeSource {
+        var failed = false
+            private set
+
+        private fun <T> Result<T>.watched() = onFailure { if ((it as? TmdbHttpException)?.code != 404) failed = true }
+        override suspend fun seasons(tvId: Int) = tmdb.seasons(tvId).watched()
+        override suspend fun episodes(tvId: Int, season: Int, language: String?) = tmdb.episodes(tvId, season, language).watched()
+        override suspend fun tvdbOrder(tvId: Int, wanted: Set<Int>) = tmdb.tvdbOrder(tvId, wanted).watched()
+    }
+
+    /**
+     * Does nothing without a TMDB key: the client's empty answers would be remembered as "no match" (BUG-011). One pass
+     * at a time: the library, the local folders and the paired PCs each ask for one, often together (BUG-035).
+     */
+    suspend fun enrichExistingCatalog(): Result<Int> = enrichMutex.withLock { enrichCatalog() }
+
+    private suspend fun enrichCatalog(): Result<Int> {
+        val tmdb = tmdbClient?.takeIf { it.hasApiKey() } ?: return Result.success(0)
         val span = Perf.begin("sync.tmdb")
         val requestsAtStart = tmdb.requestCount
         var searched = 0
         var enrichedCount = 0
+        var originsFilled = 0
         return try {
             syncMetadataDao.deleteWithPrefixUpTo(TMDB_NO_MATCH_PREFIX, clock() - TMDB_NO_MATCH_RETRY_MS)
             val tmdbNoMatch = syncMetadataDao.getKeysWithPrefix(TMDB_NO_MATCH_PREFIX)
                 .mapTo(HashSet()) { it.removePrefix(TMDB_NO_MATCH_PREFIX) }
             span.put("knownNoMatch", tmdbNoMatch.size)
+
+            // Read before new series are matched: those get their origin from the search itself.
+            val seriesWithoutLanguage = mediaDao.getSeriesWithoutLanguage()
 
             // 1. Enrich unenriched movies
             val unenrichedMovies = mediaDao.getUnenrichedMovies()
@@ -227,7 +276,9 @@ class DriveLibrarySyncEngine(
                             overview = meta.overview,
                             genres = meta.genres.joinToString(", ").ifEmpty { null },
                             voteAverage = meta.voteAverage,
-                            voteCount = meta.voteCount
+                            voteCount = meta.voteCount,
+                            originalLanguage = meta.originalLanguage,
+                            originCountry = meta.originCountries.joinToString(",").ifEmpty { null }
                         )
                         mediaDao.insertMediaItem(enrichedMovie)
                         enrichedCount++
@@ -240,8 +291,11 @@ class DriveLibrarySyncEngine(
             }
 
             // 2. Enrich unenriched series and their episodes
-            val unenrichedSeries = mediaDao.getUnenrichedSeries()
-            for (series in unenrichedSeries) {
+            // A matched series is asked again for the local episodes it got since; what it has stays until the answer (BUG-032).
+            val withNewEpisodes = mediaDao.getUndescribedLocalEpisodes().groupBy { it.seriesId!! }
+                .filter { (id, episodes) -> undescribedKey(id, episodes) !in tmdbNoMatch }.keys
+                .chunked(500).flatMap { mediaDao.getSeriesByIds(it) }.filter { it.tmdbId != null }
+            for (series in mediaDao.getUnenrichedSeries() + withNewEpisodes) {
                 val noMatchKey = "series|${series.id}|${series.title}"
                 if (noMatchKey in tmdbNoMatch) continue
                 try {
@@ -259,7 +313,8 @@ class DriveLibrarySyncEngine(
                             val number = ep.episodeNumber ?: return@mapNotNull null
                             season to number
                         }
-                        val match = com.drivecinema.app.core.metadata.SeriesEpisodeMatcher(tmdb).match(meta.tmdbId, meta.title, searchTitle, numbered)
+                        val source = WatchedSource(tmdb)
+                        val match = com.drivecinema.app.core.metadata.SeriesEpisodeMatcher(source).match(meta.tmdbId, meta.title, searchTitle, numbered)
 
                         val enrichedSeries = series.copy(
                             tmdbId = meta.tmdbId,
@@ -269,14 +324,19 @@ class DriveLibrarySyncEngine(
                             overview = match.arc?.overview ?: meta.overview,
                             genres = meta.genres.joinToString(", ").ifEmpty { null },
                             voteAverage = meta.voteAverage,
-                            voteCount = meta.voteCount
+                            voteCount = meta.voteCount,
+                            originalLanguage = meta.originalLanguage,
+                            originCountry = meta.originCountries.joinToString(",").ifEmpty { null }
                         )
                         mediaDao.insertSingleSeries(enrichedSeries)
                         enrichedCount++
 
+                        val undescribed = mutableListOf<MediaItemEntity>()
                         for (ep in seriesEpisodes) {
                             val tmdbEp = match.episodes[(ep.seasonNumber ?: continue) to (ep.episodeNumber ?: continue)]
-                                ?: continue
+                            val isDescribed = (tmdbEp?.overview ?: ep.overview) != null || (tmdbEp?.stillPath ?: ep.backdropPath) != null
+                            if (!isDescribed && ep.id.startsWith(LocalIds.PREFIX)) undescribed += ep
+                            if (tmdbEp == null) continue
                             val enrichedEp = ep.copy(
                                 title = tmdbEp.name.ifEmpty { ep.title },
                                 overview = tmdbEp.overview ?: ep.overview,
@@ -286,6 +346,7 @@ class DriveLibrarySyncEngine(
                             )
                             mediaDao.insertMediaItem(enrichedEp)
                         }
+                        if (undescribed.isNotEmpty() && !source.failed) rememberNoMatch(undescribedKey(series.id, undescribed))
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -293,6 +354,11 @@ class DriveLibrarySyncEngine(
                     AppLog.e("DriveLibrarySyncEngine", "Failed to enrich series '${series.title}'", e)
                 }
             }
+
+            // 3. What the search doesn't say: a film's collection, runtime and countries; the origin of older series
+            originsFilled = backfillDetails(tmdb, mediaDao.getMoviesWithoutDetails(), seriesWithoutLanguage)
+            fillCollectionOverviews(tmdb)
+            userLists?.addTmdbKeys(mediaDao)
 
             Result.success(enrichedCount)
         } catch (e: CancellationException) {
@@ -302,120 +368,9 @@ class DriveLibrarySyncEngine(
             span.put("aborted", true)
             Result.failure(e)
         } finally {
+            if (originsFilled > 0) span.put("originsFilled", originsFilled)
             span.put("requests", tmdb.requestCount - requestsAtStart).put("searched", searched).put("enriched", enrichedCount)
             span.end()
-        }
-    }
-
-    suspend fun syncIncrementalChanges(
-        accessToken: String,
-        filmsFolderId: String? = null,
-        seriesFolderId: String? = null,
-        parentScope: Set<String>,
-        rootFolderId: String? = null
-    ): Result<Int> {
-        val metadata = syncMetadataDao.getMetadata(SYNC_TOKEN_KEY)
-        val savedToken = metadata?.syncToken
-
-        if (savedToken.isNullOrEmpty()) {
-            executeInitialCrawl(filmsFolderId, seriesFolderId, accessToken, rootFolderId)
-            return Result.success(0)
-        }
-
-        var pageToken = savedToken
-        var changesProcessed = 0
-
-        try {
-            do {
-                val urlBuilder = "$baseUrl/changes".toHttpUrl().newBuilder()
-                    .addQueryParameter("pageToken", pageToken)
-                    .addQueryParameter("supportsAllDrives", "true")
-                    .addQueryParameter("includeItemsFromAllDrives", "true")
-                    .addQueryParameter("pageSize", "1000")
-                    .addQueryParameter("fields", "nextPageToken, newStartPageToken, changes(fileId, removed, file(id, name, mimeType, trashed, parents))")
-
-                val request = Request.Builder()
-                    .url(urlBuilder.build())
-                    .addHeader("Authorization", "Bearer $accessToken")
-                    .get()
-                    .build()
-
-                val response = httpClient.newCall(request).execute()
-                if (response.code == 410) {
-                    response.close()
-                    executeInitialCrawl(filmsFolderId, seriesFolderId, accessToken, rootFolderId)
-                    return Result.success(changesProcessed)
-                }
-
-                if (!response.isSuccessful) {
-                    val code = response.code
-                    response.close()
-                    return Result.failure(IOException("Changes API call failed: code $code"))
-                }
-
-                val body = response.body?.string() ?: ""
-                val json = JSONObject(body)
-                val changesArray = json.optJSONArray("changes") ?: org.json.JSONArray()
-
-                for (i in 0 until changesArray.length()) {
-                    val changeObj = changesArray.getJSONObject(i)
-                    val fileId = changeObj.getString("fileId")
-                    val removed = changeObj.optBoolean("removed", false)
-                    val fileObj = changeObj.optJSONObject("file")
-
-                    val trashed = fileObj?.optBoolean("trashed", false) ?: false
-                    val name = if (fileObj?.has("name") == true) fileObj.getString("name") else null
-                    val mimeType = if (fileObj?.has("mimeType") == true) fileObj.getString("mimeType") else null
-                    val parentsList = mutableListOf<String>()
-                    val parentsArray = fileObj?.optJSONArray("parents")
-                    if (parentsArray != null) {
-                        for (p in 0 until parentsArray.length()) {
-                            parentsList.add(parentsArray.getString(p))
-                        }
-                    }
-
-                    val driveChange = DriveChange(
-                        fileId = fileId,
-                        removed = removed,
-                        trashed = trashed,
-                        name = name,
-                        mimeType = mimeType,
-                        parents = parentsList
-                    )
-
-                    val action = determineAction(driveChange, parentScope)
-                    when (action) {
-                        is SyncAction.MarkDeleted -> {
-                            mediaDao.markDeleted(action.fileId)
-                            changesProcessed++
-                        }
-                        is SyncAction.Upsert -> {
-                            changesProcessed++
-                        }
-                        SyncAction.Ignore -> {}
-                    }
-                }
-
-                val nextPageToken = json.optString("nextPageToken", "").ifEmpty { null }
-                val newStartPageToken = json.optString("newStartPageToken", "").ifEmpty { null }
-
-                if (newStartPageToken != null) {
-                    syncMetadataDao.setMetadata(
-                        SyncMetadataEntity(
-                            key = SYNC_TOKEN_KEY,
-                            syncToken = newStartPageToken,
-                            lastSyncTimestamp = System.currentTimeMillis()
-                        )
-                    )
-                    break
-                }
-
-                pageToken = nextPageToken
-            } while (pageToken != null)
-
-            return Result.success(changesProcessed)
-        } catch (e: Exception) {
-            return Result.failure(e)
         }
     }
 }

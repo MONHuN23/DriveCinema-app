@@ -64,6 +64,20 @@ dependencies {
   testImplementation(libs.okhttp.mockwebserver)
 }
 
+// BUG-043: on Linux, Skia's shader compiler crashed the test JVM when HdrShaderTest ran after the other desktop tests
+// (cause not found; not seen on Windows). Alone it passes, so it runs in its own JVM, and `:desktop:test` includes it.
+val hdrShaderTest by tasks.registering(Test::class) {
+  description = "Runs HdrShaderTest in its own JVM."
+  group = "verification"
+  testClassesDirs = sourceSets.test.get().output.classesDirs
+  classpath = sourceSets.test.get().runtimeClasspath
+  filter { includeTestsMatching("*.HdrShaderTest") }
+}
+tasks.test {
+  filter { excludeTestsMatching("*.HdrShaderTest") }
+  dependsOn(hdrShaderTest)
+}
+
 compose.desktop {
   application {
     mainClass = "com.drivecinema.desktop.MainKt"
@@ -71,7 +85,7 @@ compose.desktop {
     nativeDistributions {
       targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Msi)
       packageName = "DriveCinema"
-      packageVersion = "1.3.0"
+      packageVersion = "1.4.0"
       description = "Stream your movie and TV library from Google Drive"
       vendor = "DriveCinema"
       // jlink keeps only these JDK modules: Swing/AWT (Compose), the loopback sign-in/stream servers,
@@ -82,7 +96,7 @@ compose.desktop {
       )
 
       linux {
-        // .deb and .rpm install to /opt/drivecinema with a menu entry. VLC is not bundled on Linux (apt: vlc; Fedora: vlc from RPM Fusion).
+        // .deb and .rpm install to /opt/drivecinema with a menu entry. VLC is not bundled on Linux (apt: vlc; Fedora: vlc, with RPM Fusion's ffmpeg).
         // The .rpm needs `rpmbuild` on the build machine (Ubuntu: `sudo apt install rpm`).
         packageName = "drivecinema"
         menuGroup = "AudioVideo;Video"

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
 import com.drivecinema.app.ui.design.DcTokens
 
@@ -37,7 +38,14 @@ data class DcType(
 ) {
     companion object {
         val Phone = from(DcTokens.PHONE.type)
-        val Tv = from(DcTokens.TV.type)
+        /** On the TV each line keeps its whole line height, also the first and last (Compose trims those), as designed. */
+        val Tv = from(DcTokens.TV.type).let { type ->
+            fun TextStyle.fullLines() = copy(lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None))
+            DcType(
+                type.display.fullLines(), type.headline.fullLines(), type.title.fullLines(), type.rowTitle.fullLines(),
+                type.body.fullLines(), type.label.fullLines(), type.caption.fullLines()
+            )
+        }
 
         fun from(scale: DcTokens.TypeScale): DcType = DcType(
             display = scale.display.toTextStyle(),

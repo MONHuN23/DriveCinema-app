@@ -16,7 +16,10 @@ sealed interface ServiceResult<out T> {
     /** HTTP 429: no further requests to that service before [retryAtMs] (epoch ms). */
     data class RateLimited(val retryAtMs: Long) : ServiceResult<Nothing>
 
-    /** Network error, timeout, non-2xx status, an oversized or malformed body. */
+    /** HTTP 401 or 403: a wrong API key, for the services that need one. */
+    data object Refused : ServiceResult<Nothing>
+
+    /** Network error, timeout, other non-2xx status, an oversized or malformed body. */
     data object Failed : ServiceResult<Nothing>
 }
 
@@ -45,15 +48,17 @@ object SkipIntroHttp {
         client: OkHttpClient,
         request: Request,
         now: () -> Long,
+        maxBodyBytes: Long = MAX_BODY_BYTES,
         parse: (String) -> T?
     ): ServiceResult<T> = withContext(Dispatchers.IO) {
         try {
             client.newCall(request).execute().use { response ->
                 when {
                     response.code == 429 -> ServiceResult.RateLimited(retryAt(response, now()))
+                    response.code == 401 || response.code == 403 -> ServiceResult.Refused
                     !response.isSuccessful -> ServiceResult.Failed
                     else -> {
-                        val body = readCapped(response) ?: return@use ServiceResult.Failed
+                        val body = readCapped(response, maxBodyBytes) ?: return@use ServiceResult.Failed
                         parse(body)?.let { ServiceResult.Answer(it) } ?: ServiceResult.Failed
                     }
                 }
@@ -63,9 +68,9 @@ object SkipIntroHttp {
         }
     }
 
-    private fun readCapped(response: Response): String? {
+    private fun readCapped(response: Response, maxBytes: Long): String? {
         val source = response.body?.source() ?: return null
-        if (source.request(MAX_BODY_BYTES + 1)) return null
+        if (source.request(maxBytes + 1)) return null
         return source.buffer.readUtf8()
     }
 
@@ -94,21 +99,20 @@ object SkipIntroHttp {
     }
 }
 
-/** SkipDB (`GET /api/segments`): sends the show's IMDb ID, season, episode and the file length in whole seconds. */
+/** SkipDB (`GET /api/segments`, every segment in one answer): sends the show's IMDb ID, season, episode and the file length in whole seconds. */
 class SkipDbClient(
     private val httpClient: OkHttpClient,
     private val baseUrl: String = "https://api.skipdb.tv",
     private val now: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun intro(imdbId: String, season: Int, episode: Int, lengthSeconds: Long): ServiceResult<SkipDbAnswer> {
+    suspend fun segments(imdbId: String, season: Int, episode: Int, lengthSeconds: Long): ServiceResult<SkipDbSegments> {
         val url = "$baseUrl/api/segments".toHttpUrl().newBuilder()
             .addQueryParameter("imdb_id", imdbId)
             .addQueryParameter("season", season.toString())
             .addQueryParameter("episode", episode.toString())
-            .addQueryParameter("type", "intro")
             .addQueryParameter("duration", lengthSeconds.toString())
             .build()
-        return SkipIntroHttp.get(httpClient, Request.Builder().url(url).get().build(), now, SkipIntroParsers::parseSkipDb)
+        return SkipIntroHttp.get(httpClient, Request.Builder().url(url).get().build(), now, parse = SkipIntroParsers::parseSkipDb)
     }
 }
 
@@ -118,12 +122,12 @@ class IntroDbClient(
     private val baseUrl: String = "https://api.introdb.app",
     private val now: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun intro(imdbId: String, season: Int, episode: Int): ServiceResult<IntroDbAnswer> {
+    suspend fun segments(imdbId: String, season: Int, episode: Int): ServiceResult<IntroDbSegments> {
         val url = "$baseUrl/segments".toHttpUrl().newBuilder()
             .addQueryParameter("imdb_id", imdbId)
             .addQueryParameter("season", season.toString())
             .addQueryParameter("episode", episode.toString())
             .build()
-        return SkipIntroHttp.get(httpClient, Request.Builder().url(url).get().build(), now, SkipIntroParsers::parseIntroDb)
+        return SkipIntroHttp.get(httpClient, Request.Builder().url(url).get().build(), now, parse = SkipIntroParsers::parseIntroDb)
     }
 }

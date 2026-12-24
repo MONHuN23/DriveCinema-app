@@ -59,8 +59,7 @@ class KeepEnrichmentOnSyncTest {
         syncEngine = DriveLibrarySyncEngine(
             crawler = FolderQueueCrawler(baseUrl = baseUrl),
             mediaDao = db.mediaDao(),
-            syncMetadataDao = db.syncMetadataDao(),
-            baseUrl = baseUrl
+            syncMetadataDao = db.syncMetadataDao()
         )
     }
 
@@ -77,9 +76,9 @@ class KeepEnrichmentOnSyncTest {
     /** Writes what DriveLibrarySyncEngine.enrichExistingCatalog stores after a TMDB match. */
     private suspend fun simulateEnrichment() {
         val dao = db.mediaDao()
-        dao.insertMediaItem(dao.getMediaItemById("b1")!!.copy(tmdbId = 101, posterPath = "/bravo.jpg", backdropPath = "/bravo_bg.jpg", overview = "Bravo plot", genres = "Drama", voteAverage = 7.5, voteCount = 900))
+        dao.insertMediaItem(dao.getMediaItemById("b1")!!.copy(tmdbId = 101, posterPath = "/bravo.jpg", backdropPath = "/bravo_bg.jpg", overview = "Bravo plot", genres = "Drama", voteAverage = 7.5, voteCount = 900, originalLanguage = "ja", originCountry = "JP"))
         dao.insertMediaItem(dao.getMediaItemById("d1")!!.copy(tmdbId = 104, year = 1999, posterPath = "/delta.jpg"))
-        dao.insertSingleSeries(dao.getSeriesById("showB")!!.copy(tmdbId = 202, posterPath = "/showb.jpg", backdropPath = "/showb_bg.jpg", overview = "Show plot"))
+        dao.insertSingleSeries(dao.getSeriesById("showB")!!.copy(tmdbId = 202, posterPath = "/showb.jpg", backdropPath = "/showb_bg.jpg", overview = "Show plot", originalLanguage = "en", originCountry = "US,JP"))
         dao.insertMediaItem(dao.getMediaItemById("bep1")!!.copy(title = "Pilot", overview = "Ep plot", backdropPath = "/still.jpg", runtimeSeconds = 2_700))
     }
 
@@ -100,6 +99,8 @@ class KeepEnrichmentOnSyncTest {
         assertEquals("Drama", bravo.genres)
         assertEquals(7.5, bravo.voteAverage!!, 0.0)
         assertEquals(900, bravo.voteCount)
+        assertEquals("ja", bravo.originalLanguage)
+        assertEquals("JP", bravo.originCountry)
         // A TMDB-filled year on a filename without one is not mistaken for a rename.
         val delta = dao.getMediaItemById("d1")!!
         assertEquals(104, delta.tmdbId)
@@ -108,6 +109,8 @@ class KeepEnrichmentOnSyncTest {
         val show = dao.getSeriesById("showB")!!
         assertEquals(202, show.tmdbId)
         assertEquals("/showb.jpg", show.posterPath)
+        assertEquals("en", show.originalLanguage)
+        assertEquals("US,JP", show.originCountry)
         val episode = dao.getMediaItemById("bep1")!!
         assertEquals("Pilot", episode.title)
         assertEquals("/still.jpg", episode.backdropPath)
@@ -131,6 +134,8 @@ class KeepEnrichmentOnSyncTest {
         assertEquals(2005, renamed.year)
         assertNull(renamed.tmdbId)
         assertNull(renamed.posterPath)
+        assertNull(renamed.originalLanguage)
+        assertNull(renamed.originCountry)
         assertEquals(listOf("b1"), dao.getUnenrichedMovies().map { it.id })
         assertEquals("/delta.jpg", dao.getMediaItemById("d1")!!.posterPath)
     }

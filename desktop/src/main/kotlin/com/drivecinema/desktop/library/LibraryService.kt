@@ -45,7 +45,9 @@ sealed interface LibraryState {
         val folderName: String,
         val isSyncing: Boolean = false,
         /** Shown above the library, e.g. "Offline — showing the library from the last sync". */
-        val message: String? = null
+        val message: String? = null,
+        /** When the folder was last read from Drive since the app started; null before that (or offline). */
+        val updatedAt: Long? = null
     ) : LibraryState
 }
 
@@ -67,6 +69,10 @@ class LibraryService(
     private var job: Job? = null
     /** The library to return to when the user closes the folder picker. */
     private var current: LibraryFolderSetting? = null
+    private var updatedAt: Long? = null
+
+    private fun ready(folderName: String, isSyncing: Boolean = false, message: String? = null) =
+        LibraryState.Ready(folderName, isSyncing, message, updatedAt)
 
     private val selectionStore = object : LibrarySelectionStore {
         override fun isSignedIn(): Boolean = session != null
@@ -98,6 +104,7 @@ class LibraryService(
         job = null
         session = null
         current = null
+        updatedAt = null
         _state.value = LibraryState.Idle
     }
 
@@ -112,7 +119,17 @@ class LibraryService(
         val choosing = _state.value as? LibraryState.ChoosingFolder ?: return
         if (choosing.switchingTo != null) return
         job?.cancel()
-        _state.value = LibraryState.Ready(library.folderName)
+        _state.value = ready(library.folderName)
+    }
+
+    /** What is inside [folder] (the picker's card); null when Drive couldn't say. */
+    suspend fun lookInside(folder: DriveFolder): FolderValidationResult? = try {
+        gateway.validateStreamingFolder(folder.id, token()).getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w(TAG, "Couldn't look inside a folder: ${e.message}")
+        null
     }
 
     /** Checks the folder, indexes it and makes it the library (nothing changes if anything fails). */
@@ -123,9 +140,10 @@ class LibraryService(
         launch {
             when (val result = switcher.switchTo(folder, token())) {
                 is FolderSwitchResult.Switched -> {
-                    _state.value = LibraryState.Ready(folder.name, isSyncing = true)
+                    updatedAt = System.currentTimeMillis()
+                    _state.value = ready(folder.name, isSyncing = true)
                     enrichQuietly()
-                    _state.value = LibraryState.Ready(folder.name)
+                    _state.value = ready(folder.name)
                 }
                 is FolderSwitchResult.Rejected -> {
                     _state.value = choosing.copy(switchingTo = null, errorMessage = result.message)
@@ -144,11 +162,12 @@ class LibraryService(
         launch {
             val found = gateway.autoDiscoverStreamingFolder(token()).getOrNull()
             if (found != null) {
-                _state.value = LibraryState.Ready(found.name, isSyncing = true)
+                _state.value = ready(found.name, isSyncing = true)
                 when (val result = switcher.switchTo(found, token())) {
                     is FolderSwitchResult.Switched -> {
+                        updatedAt = System.currentTimeMillis()
                         enrichQuietly()
-                        _state.value = LibraryState.Ready(found.name)
+                        _state.value = ready(found.name)
                     }
                     is FolderSwitchResult.Rejected -> loadFolders(canCancel = false, error = result.message)
                 }
@@ -189,13 +208,13 @@ class LibraryService(
      * only when no crawl completed (Task N.2, [StartupSync]).
      */
     private fun sync(library: LibraryFolderSetting) {
-        _state.value = LibraryState.Ready(library.folderName, isSyncing = true)
+        _state.value = ready(library.folderName, isSyncing = true)
         launch {
             StartupSync.run(
                 syncDrive = syncDrive@{
                     val token = token()
                     val validation = gateway.validateStreamingFolder(library.folderId, token).getOrElse { e ->
-                        _state.value = LibraryState.Ready(library.folderName, message = offlineMessage(e))
+                        _state.value = ready(library.folderName, message = offlineMessage(e))
                         return@syncDrive false
                     }
                     when (validation) {
@@ -203,7 +222,8 @@ class LibraryService(
                             val result = withContext(ioDispatcher) {
                                 syncEngine.executeInitialCrawl(validation.filmsFolderId, validation.seriesFolderId, token, library.folderId)
                             }
-                            _state.value = LibraryState.Ready(
+                            if (result.isSuccess) updatedAt = System.currentTimeMillis()
+                            _state.value = ready(
                                 library.folderName,
                                 message = result.exceptionOrNull()?.let { offlineMessage(it) }
                             )
@@ -247,7 +267,7 @@ class LibraryService(
             } catch (e: Exception) {
                 AppLog.w(TAG, "Library operation failed: ${e.message}")
                 val library = current
-                _state.value = if (library != null) LibraryState.Ready(library.folderName, message = offlineMessage(e))
+                _state.value = if (library != null) ready(library.folderName, message = offlineMessage(e))
                 else LibraryState.ChoosingFolder(isLoading = false, errorMessage = "Couldn't reach Google Drive. Check your connection and try again.")
             }
         }

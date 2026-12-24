@@ -14,16 +14,19 @@ sealed interface DesktopScreen {
     data class Browse(val kind: BrowseKind) : DesktopScreen
     /** The Help Center (Task P.4), at [topicId] when a page links to one (Task P.6). */
     data class SetupGuide(val topicId: String? = null) : DesktopScreen
-    data object LocalFolders : DesktopScreen
-    /** Task I.1: upload local videos to the Drive library. */
-    data object Import : DesktopScreen
-    /** Task I.2: share local folders with paired phones and TVs. */
-    data object Sharing : DesktopScreen
+    /** FEAT-011: the settings' first page, "Library & playback". */
+    data object General : DesktopScreen
+    /** FEAT-030: the folders on this PC, their streaming and uploads, and the paired devices. */
+    data object Folders : DesktopScreen
+    /** The Watchlist and the user's own lists. */
+    data object MyLists : DesktopScreen
     /** Task I.2: play films stored on another PC. */
     data object Pcs : DesktopScreen
     data class MovieDetails(val itemId: String, val title: String) : DesktopScreen
     data class SeriesDetails(val seriesId: String, val title: String) : DesktopScreen
-    /** Task R.3: the naming helper, a page of the settings shell. */
+    /** A film collection, by its TMDB id (FEAT-017). */
+    data class Collection(val id: Int) : DesktopScreen
+    /** Task R.3: the naming helper. */
     data object NamingHelper : DesktopScreen
     /** Task R.3: a series' Naming check, opened from its page. */
     data class NamingCheck(val seriesId: String, val title: String) : DesktopScreen
@@ -31,10 +34,12 @@ sealed interface DesktopScreen {
     data class Player(val itemId: String, val title: String, val fromStart: Boolean = false) : DesktopScreen
 }
 
-/** Task P.6 (decision D-P3): the pages of the settings shell's side list, and the Help Center below it. */
+/**
+ * Task P.6 (decision D-P3): the pages shown inside the settings shell. The naming helper and the Help Center are in its
+ * side list too, but open on top of it, so Back returns to the settings (FEAT-011).
+ */
 val DesktopScreen.isSettingsPage: Boolean
-    get() = this == DesktopScreen.LocalFolders || this == DesktopScreen.Import || this == DesktopScreen.Sharing ||
-        this == DesktopScreen.Pcs || this == DesktopScreen.NamingHelper || this is DesktopScreen.SetupGuide
+    get() = this == DesktopScreen.General || this == DesktopScreen.Folders || this == DesktopScreen.Pcs
 
 /** Back stack for the desktop app: Esc / the Back button pop one screen, never below the root. */
 class DesktopNavigator(start: DesktopScreen = DesktopScreen.SignIn) {
@@ -58,12 +63,17 @@ class DesktopNavigator(start: DesktopScreen = DesktopScreen.SignIn) {
      */
     fun openSettingsPage(page: DesktopScreen) {
         if (current == page) return
-        if (current.isSettingsPage) replace(page) else navigate(page)
+        if (current.isSettingsPage && page.isSettingsPage) replace(page) else navigate(page)
     }
 
     /** Swaps the top screen, e.g. the player moving on to the next episode (Back still returns to the series). */
     fun replace(screen: DesktopScreen) {
         stack.value = stack.value.dropLast(1) + screen
+    }
+
+    /** From the player to a film's or series' page: back to it when the player was opened from there, else in the player's place. */
+    fun leaveTo(page: DesktopScreen) {
+        if (stack.value.getOrNull(stack.value.size - 2) == page) back() else replace(page)
     }
 
     /** Replaces the whole stack, e.g. after sign-in (Home) or sign-out (SignIn). */
@@ -72,20 +82,17 @@ class DesktopNavigator(start: DesktopScreen = DesktopScreen.SignIn) {
     }
 
     /**
-     * Task L.1: the Home / Films / Series tabs (and Ctrl+1/2/3). Films and Series sit one step above Home, so
+     * Task L.1: the Home / Films / Series / My Lists tabs (and Ctrl+1 to 4). The others sit one step above Home, so
      * Esc from them goes Home; whatever was open (details, search…) is closed.
      */
     fun openSection(screen: DesktopScreen) {
         stack.value = if (screen == DesktopScreen.Home) listOf(DesktopScreen.Home) else listOf(DesktopScreen.Home, screen)
     }
 
-    /** The tab to highlight: the section the current screen was opened from (Home when none). */
-    val section: DesktopScreen get() = sectionOf(stack.value)
-
     companion object {
-        /** [section] for a collected back stack (Compose reads the stack as state). */
+        /** The tab to highlight: the section the current screen was opened from (Home when none). Takes the collected back stack. */
         fun sectionOf(stack: List<DesktopScreen>): DesktopScreen =
-            stack.getOrNull(1)?.takeIf { it is DesktopScreen.Browse && stack.first() == DesktopScreen.Home }
+            stack.getOrNull(1)?.takeIf { (it is DesktopScreen.Browse || it == DesktopScreen.MyLists) && stack.first() == DesktopScreen.Home }
                 ?: DesktopScreen.Home
     }
 

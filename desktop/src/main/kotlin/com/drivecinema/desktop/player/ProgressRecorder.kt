@@ -17,7 +17,7 @@ class ProgressRecorder(
     @Volatile private var lastDurationMs = 0L
     @Volatile private var markedWatched = false
 
-    /** Returns the saved entity, or null when there is nothing meaningful to save yet. */
+    /** Returns what was given to the database ([PlaybackProgressDao.savePlayed]), or null when there is nothing meaningful to save yet. */
     suspend fun record(positionMs: Long, durationMs: Long): PlaybackProgressEntity? {
         if (positionMs <= 0 && durationMs <= 0) return null
         if (positionMs == lastSavedPositionMs) return null
@@ -28,7 +28,7 @@ class ProgressRecorder(
             isCompleted = markedWatched || PlaybackProgressRules.calculateCompletion(positionMs, durationMs),
             lastWatchedAt = clock()
         )
-        dao.saveProgress(entity)
+        dao.savePlayed(entity)
         lastSavedPositionMs = positionMs
         lastDurationMs = durationMs
         return entity

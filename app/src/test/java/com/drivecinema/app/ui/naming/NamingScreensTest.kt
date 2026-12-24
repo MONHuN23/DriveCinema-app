@@ -5,19 +5,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import com.drivecinema.app.core.metadata.NamingGuide
+import com.drivecinema.app.core.metadata.TmdbMetadata
 import com.drivecinema.app.core.naming.NamingCheckFilter
 import com.drivecinema.app.core.naming.NamingCheckState
 import com.drivecinema.app.core.naming.NamingGuideState
+import com.drivecinema.app.core.naming.NamingPick
 import com.drivecinema.app.core.naming.NamingTexts
 import com.drivecinema.app.theme.DriveCinemaTheme
 import com.drivecinema.app.ui.details.SeriesDetailsScreen
@@ -52,7 +59,7 @@ class NamingScreensTest {
     private fun helperActions(onClose: () -> Unit = {}) = NamingHelperActions(
         setQuery = {}, setKind = { calls += "kind $it" }, search = { calls += "search" },
         pickSeries = { calls += "pick ${it.metadata.tmdbId}" }, pickFilm = {}, closePick = { calls += "close"; onClose() },
-        toggleSeason = { calls += "toggle $it" }, setLayout = { s, l -> calls += "layout $s $l" }, retrySeason = {},
+        openSeason = { calls += "season $it" }, setLayout = { s, l -> calls += "layout $s $l" }, retrySeason = {},
         copy = { copied += it }, back = { calls += "back" }
     )
 
@@ -66,11 +73,11 @@ class NamingScreensTest {
     }
 
     @Test
-    fun resultsShowTheAnimationChipAndAPickOpensTheSeries() {
+    fun resultsSayWhichOneIsAnimatedAndAPickOpensTheSeries() {
         showHelper(NamingFixtures.searched)
 
-        rule.onNodeWithText("One Piece (1999)").assertExists()
-        rule.onAllNodesWithText(NamingTexts.ANIMATION).assertCountEquals(1)
+        rule.onNodeWithText("1999 · Series · ${NamingTexts.ANIMATION}").assertExists()
+        rule.onAllNodesWithText(NamingTexts.ANIMATION, substring = true).assertCountEquals(1)
         rule.onNodeWithTag("naming_result_s37854").performClick()
         assertEquals(listOf("pick 37854"), calls)
     }
@@ -79,12 +86,14 @@ class NamingScreensTest {
     fun thePickedSeriesShowsItsFolderAndCopiesNames() {
         showHelper(NamingFixtures.picked())
 
-        rule.onNodeWithText("Series/One Piece (Anime) (1999)/").assertExists()
-        rule.onNodeWithContentDescription("Copy folder name").performClick()
+        rule.onNodeWithText("Series/One Piece (Anime) (1999)").assertExists()
+        rule.onNodeWithContentDescription("Copy One Piece (Anime) (1999)").performClick()
         scrollTo("naming_row_22_1086")
-        rule.onNodeWithText("Season 22/One Piece S22E1086.mkv").assertExists()
+        rule.onNodeWithText("One Piece S22E1086.mkv").assertExists()
         rule.onNodeWithContentDescription("Copy One Piece S22E1086.mkv").performClick()
-        assertEquals(listOf("One Piece (Anime) (1999)", "One Piece S22E1086.mkv"), copied)
+        // The third name can't be read back, so "Copy all" leaves it out.
+        rule.onNodeWithText("Copy all 2").performClick()
+        assertEquals(listOf("One Piece (Anime) (1999)", "One Piece S22E1086.mkv", "One Piece S22E1086.mkv\nOne Piece S22E1087.mkv"), copied)
     }
 
     @Test
@@ -94,18 +103,29 @@ class NamingScreensTest {
 
         rule.onNodeWithText(NamingTexts.CANT_READ).assertExists()
         rule.onAllNodesWithContentDescription("Copy One Piece S22E1088.mkv").assertCountEquals(0)
-        rule.onAllNodesWithText("Season 22/One Piece S22E1088.mkv").assertCountEquals(0)
+        rule.onAllNodesWithText("One Piece S22E1088.mkv").assertCountEquals(0)
     }
 
     @Test
-    fun specialsComeLastAndAHeaderTogglesItsSeason() {
-        showHelper(NamingFixtures.picked(open = false))
-        scrollTo("naming_season_0")
-        rule.onNodeWithText("Specials (Season 00)").assertExists()
+    fun specialsComeLastAndASeasonOpensWithATap() {
+        showHelper(NamingFixtures.picked())
+        scrollTo("naming_seasons")
+        rule.onNodeWithTag("naming_season_1").performClick()
+        rule.onNodeWithTag("naming_seasons").performScrollToNode(hasText("Season 22 (3)"))
+        rule.onNodeWithTag("naming_season_22").assertIsSelected()
+        rule.onNodeWithTag("naming_seasons").performScrollToNode(hasText("Specials (3)")).onChildren().onLast().assertTextEquals("Specials (3)")
+        assertEquals(listOf("season 1"), calls)
+    }
 
-        scrollTo("naming_season_22")
-        rule.onNodeWithTag("naming_season_22").performClick()
-        assertEquals(listOf("toggle 22"), calls)
+    @Test
+    fun aFilmShowsItsNameWithItsFolderAndCopiesTheNameAlone() {
+        val ted = TmdbMetadata(72105, "Ted", null, null, null, 2012)
+        showHelper(NamingGuideState(picked = NamingPick.Film(ted, NamingGuide.FilmPlan(ted, "Ted (2012).mkv", appFindsIt = true, appPicks = ted), isLoading = false)))
+
+        rule.onNodeWithTag("naming_film_name").assertTextEquals("Films/Ted (2012).mkv")
+        rule.onNodeWithText(NamingTexts.FOUND).assertExists()
+        rule.onNodeWithContentDescription("Copy Ted (2012).mkv").performClick()
+        assertEquals(listOf("Ted (2012).mkv"), copied)
     }
 
     @Test
@@ -147,15 +167,16 @@ class NamingScreensTest {
     fun theCheckShowsEachFileTheMissingEpisodesAndTheNamesToUse() {
         showCheck(NamingFixtures.checkReady)
 
-        rule.onNodeWithText(NamingTexts.UNPLACED).assertExists()
+        rule.onNodeWithTag("naming_check_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("naming_problem_f3"))
         rule.onNodeWithText("Season 01/Behind the scenes.mkv").assertExists()
         rule.onNodeWithText("No episode number in the name, so the app reads it as episode 1.").assertExists()
-        rule.onNodeWithTag("naming_check_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("naming_file_f2"))
-        rule.onNodeWithText("Move and rename to: Season 02/Breaking Bad S02E02.mkv").assertExists()
+        rule.onNodeWithTag("naming_check_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("naming_problem_f2"))
+        rule.onNodeWithText(NamingTexts.MOVE_TO).assertExists()
+        rule.onNodeWithText("Season 02/Breaking Bad S02E02.mkv").assertExists()
         rule.onNodeWithContentDescription("Copy Breaking Bad S02E02.mkv").performClick()
 
         rule.onNodeWithTag("naming_check_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("naming_missing_1_4"))
-        rule.onNodeWithText("Name: Season 01/Breaking Bad S01E04.mkv").assertExists()
+        rule.onNodeWithText("Breaking Bad S01E04.mkv").assertExists()
         rule.onNodeWithContentDescription("Copy Breaking Bad S01E04.mkv").performClick()
         assertEquals(listOf("Breaking Bad S02E02.mkv", "Breaking Bad S01E04.mkv"), copied)
 
@@ -167,6 +188,7 @@ class NamingScreensTest {
     fun aFileWithoutASuggestionGetsAMissingEpisodePicked() {
         showCheck(NamingFixtures.checkReady)
 
+        rule.onNodeWithTag("naming_check_list").performScrollToNode(androidx.compose.ui.test.hasTestTag("naming_problem_f3"))
         rule.onNodeWithTag("naming_pick_f3").performClick()
         rule.onNodeWithTag("naming_pick_dialog").assertExists()
         rule.onNodeWithText("S01E04 · BB1 4").performClick()
@@ -179,8 +201,8 @@ class NamingScreensTest {
     fun theFilterChipsCountAndFilter() {
         showCheck(NamingFixtures.checkReady)
 
-        rule.onNodeWithText(NamingTexts.problems(2)).assertExists()
-        rule.onNodeWithText(NamingTexts.missing(2)).performClick()
+        rule.onNodeWithText("Problems 2").assertExists()
+        rule.onNodeWithText("Missing 2").performClick()
         assertEquals(listOf("filter ${NamingCheckFilter.MISSING}"), calls)
     }
 
@@ -188,7 +210,7 @@ class NamingScreensTest {
     fun theMissingFilterHidesTheFilesAndOtherSeasons() {
         showCheck(NamingFixtures.checkReady.copy(filter = NamingCheckFilter.MISSING))
 
-        rule.onAllNodesWithText(NamingTexts.UNPLACED).assertCountEquals(0)
+        rule.onAllNodesWithText(NamingTexts.FIX_FIRST).assertCountEquals(0)
         rule.onAllNodesWithTag("naming_file_f1").assertCountEquals(0)
         rule.onNodeWithTag("naming_missing_1_3").assertExists()
         rule.onAllNodesWithTag("naming_check_season_2").assertCountEquals(0)

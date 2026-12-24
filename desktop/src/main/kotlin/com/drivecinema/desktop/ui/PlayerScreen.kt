@@ -1,58 +1,39 @@
 package com.drivecinema.desktop.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -62,39 +43,27 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.drivecinema.app.core.player.PlayerItemInfo
+import com.drivecinema.app.core.player.PlayerTitle
+import com.drivecinema.app.core.skipintro.EpisodeSegments
+import com.drivecinema.app.core.skipintro.NextEpisodeWindow
+import com.drivecinema.app.core.skipintro.SkipIntroWindow
 import com.drivecinema.app.ui.player.PlaybackTimeUtils
-import com.drivecinema.desktop.auth.BrowserLauncher
+import com.drivecinema.desktop.player.HdrFrame
+import com.drivecinema.desktop.player.HdrShader
 import com.drivecinema.desktop.player.PlayedTech
 import com.drivecinema.desktop.player.PlayerEvent
-import com.drivecinema.desktop.player.VlcAvailability
-import com.drivecinema.desktop.player.VlcInstaller
+import com.drivecinema.desktop.player.ProgressRecorder
 import com.drivecinema.desktop.player.VlcPlayer
-import com.drivecinema.desktop.player.AudioTrackOption
-import com.drivecinema.desktop.player.VlcTracks
-import com.drivecinema.app.core.skipintro.IntroTimes
-import com.drivecinema.app.core.skipintro.SkipIntroWindow
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Matrix33
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.Rect
 import java.awt.Point
 import java.awt.Toolkit
 import java.awt.image.BufferedImage
-import kotlin.math.roundToInt
-import androidx.compose.foundation.layout.widthIn
-import com.drivecinema.app.core.player.TrackLabels
-import com.drivecinema.app.ui.design.DcTokens
-import com.drivecinema.desktop.ui.design.DesktopChoiceRow
 
 /** What the player screen needs: the stream URL and where to start, or why it can't play. */
 sealed interface PlaybackRequest {
@@ -103,12 +72,13 @@ sealed interface PlaybackRequest {
     data class Unavailable(val message: String) : PlaybackRequest
     /** libVLC isn't installed: offer to install it (audit F-17). */
     data object VlcMissing : PlaybackRequest
+    /** BUG-042: Fedora's VLC can't decode HEVC, E-AC-3 or DTS: offer RPM Fusion's full codecs. */
+    data object CodecsMissing : PlaybackRequest
     /** Task I.2: the connection to the PC is too slow for this film; the user chooses. */
     data class SlowConnection(val message: String, val hasFallback: Boolean) : PlaybackRequest
 }
 
 private const val CONTROLS_HIDE_DELAY_MS = 3_000L
-private const val SEEK_STEP_MS = 10_000L
 
 private val HiddenCursor: PointerIcon by lazy {
     PointerIcon(
@@ -116,70 +86,72 @@ private val HiddenCursor: PointerIcon by lazy {
     )
 }
 
+/** The episodes around the one that plays: their labels, null when there is none, and what the end screen says about the next. */
+data class PlayerNeighbours(val previous: String? = null, val next: String? = null, val nextInfo: PlayerItemInfo? = null)
+
 /**
  * Full-window player. [onProgress] is called every few seconds while playing and on pause/finish/close so the
- * caller can save watch progress; [onFinished] when the end is reached.
+ * caller can save watch progress; [onFinished] when the end is reached. [menu] is held by the caller, because the
+ * window handles Esc before this screen does.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun PlayerScreen(
     title: String,
     request: PlaybackRequest,
+    menu: PlayerMenu?,
+    onMenu: (PlayerMenu?) -> Unit,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
     onFinished: (durationMs: Long) -> Unit,
     onBack: () -> Unit,
-    nextEpisodeTitle: String? = null,
+    /** The names, description and copy of what plays, once read; [title] stands in until then. */
+    info: PlayerItemInfo? = null,
+    neighbours: PlayerNeighbours = PlayerNeighbours(),
+    onPreviousEpisode: () -> Unit = {},
     onNextEpisode: () -> Unit = {},
+    /** Opens the film's or series' page; null when there is none. */
+    onOpenPage: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     /** Task I.2: answer to [PlaybackRequest.SlowConnection]: true = play from the PC anyway, false = the other copy. */
     onSlowChoice: (playFromPc: Boolean) -> Unit = {},
     /** Task L.3: codecs and resolution of the playing copy, once VLC knows them. */
     onTechInfo: (PlayedTech) -> Unit = {},
     /**
-     * Milestone O: finds the intro for this copy once VLC knows its length; null when the setting is off (then
+     * Milestone O, FEAT-018: finds the intro and credits for this copy once VLC knows its length; null when the setting is off (then
      * nothing is asked). Playback never waits for it.
      */
-    findIntro: (suspend (lengthMs: Long) -> IntroTimes?)? = null
+    findSegments: (suspend (lengthMs: Long) -> EpisodeSegments?)? = null
 ) {
+    val names = info?.titles ?: PlayerTitle.of(title)
+    val idle = PlayerControlsState(names, info, menu = menu)
+    val idleActions = PlayerControlsActions(back = onBack, openMenu = onMenu, openPage = onOpenPage)
     when (request) {
         PlaybackRequest.Loading -> {
-            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = DesktopColors.Accent)
-            }
+            PlayerStage(info, idle, idleActions) { PlayerLoading(names) }
             return
         }
         is PlaybackRequest.Unavailable -> {
-            PlayerMessage(title, request.message, onBack)
+            PlayerStage(info, idle, idleActions) { CannotPlayCard(request.message, onBack, onDetails = { onMenu(PlayerMenu.DETAILS) }) }
             return
         }
         PlaybackRequest.VlcMissing -> {
-            VlcMissingMessage(title, onRetry, onBack)
+            PlayerStage(info, idle, idleActions) { VlcMissingCard(onRetry, onBack) }
+            return
+        }
+        PlaybackRequest.CodecsMissing -> {
+            PlayerStage(info, idle, idleActions) { CodecsMissingCard(onRetry, onBack) }
             return
         }
         is PlaybackRequest.SlowConnection -> {
-            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                Overlay(Modifier) {
-                    Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Slow connection to the PC", color = DesktopColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(request.message, color = DesktopColors.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (request.hasFallback) ControlButton("Play from Drive", { onSlowChoice(false) }, primary = true)
-                        ControlButton("Play from the PC anyway", { onSlowChoice(true) })
-                        ControlButton("Back", onBack)
-                    }
-                }
-            }
+            PlayerStage(info, idle, idleActions) { SlowConnectionCard(request, onSlowChoice, onBack) }
             return
         }
         is PlaybackRequest.Ready -> Unit
     }
 
-    val player = remember { VlcPlayer() }
+    val player = remember { VlcPlayer(toneMapHdr = true) }
     val focus = remember { FocusRequester() }
     var lastActivity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -191,7 +163,8 @@ fun PlayerScreen(
     val ended by player.hasEnded
     val error by player.error
     val buffering by player.isBuffering
-    val frame by player.frame
+    // Only whether there is a picture: reading the frame itself here would redo this whole screen for every frame.
+    val hasPicture by remember { derivedStateOf { player.frame.value != null || player.hdrFrame.value != null } }
 
     DisposableEffect(player) {
         player.onEvent = { event ->
@@ -216,33 +189,78 @@ fun PlayerScreen(
         }
     }
 
-    var intro by remember { mutableStateOf<IntroTimes?>(null) }
+    var segments by remember { mutableStateOf<EpisodeSegments?>(null) }
     LaunchedEffect(duration > 0) {
-        if (duration > 0 && findIntro != null) intro = runCatching { findIntro(duration) }.getOrNull()
+        if (duration > 0 && findSegments != null) segments = runCatching { findSegments(duration) }.getOrNull()
     }
-    val skipIntroVisible = intro?.let { SkipIntroWindow.isVisible(it, position) } == true && !ended && error == null
+    val intro = segments?.intro
+    val skipIntroVisible = intro?.let { SkipIntroWindow.isVisible(it, position) } == true && !ended && error == null && menu == null
     val skipIntro = { intro?.let { player.seekTo(SkipIntroWindow.seekTarget(it)) } }
+    val nextPromptVisible = neighbours.next != null && NextEpisodeWindow.isVisible(segments?.outro, position, duration) &&
+        !ended && error == null && menu == null
 
     // Save progress regularly while playing.
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
-            delay(5_000)
+            delay(ProgressRecorder.SAVE_INTERVAL_MS)
             onProgress(player.positionMs.longValue, player.durationMs.longValue)
         }
     }
 
     // Clock for hiding the controls and the mouse pointer.
     LaunchedEffect(Unit) {
-        focus.requestFocus()
         while (true) {
             delay(500)
             now = System.currentTimeMillis()
         }
     }
 
-    val controlsVisible = !isPlaying || ended || error != null || draggingTo != null ||
+    // The menus belong to the controls, and there are none over the end screen.
+    LaunchedEffect(ended) { if (ended) onMenu(null) }
+
+    val controlsVisible = !isPlaying || error != null || draggingTo != null || menu != null ||
         now - lastActivity < CONTROLS_HIDE_DELAY_MS
     val poke = { lastActivity = System.currentTimeMillis(); now = lastActivity }
+    // A button that had the focus is gone with the controls, and the shortcuts would go with it.
+    LaunchedEffect(controlsVisible) { if (!controlsVisible) focus.requestFocus() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    val state = PlayerControlsState(
+        title = names,
+        info = info,
+        isPlaying = isPlaying,
+        positionMs = draggingTo?.let { PlaybackTimeUtils.calculateSeekFromProgress(it, duration) } ?: position,
+        durationMs = duration,
+        volume = player.volume.intValue,
+        isMuted = player.isMuted.value,
+        subtitles = player.subtitleTracks.value,
+        selectedSubtitle = player.selectedSubtitle.intValue,
+        audioTracks = player.audioTracks.value,
+        selectedAudio = player.selectedAudioTrack.intValue,
+        previousEpisode = neighbours.previous,
+        nextEpisode = neighbours.next,
+        isFullscreen = isFullscreen,
+        menu = menu
+    )
+    val actions = PlayerControlsActions(
+        back = onBack,
+        togglePause = player::togglePause,
+        seekBy = player::seekBy,
+        seekDrag = { draggingTo = it; poke() },
+        seekEnd = {
+            draggingTo?.let { player.seekTo(PlaybackTimeUtils.calculateSeekFromProgress(it, player.durationMs.longValue)) }
+            draggingTo = null
+        },
+        previousEpisode = onPreviousEpisode,
+        nextEpisode = onNextEpisode,
+        setVolume = player::setVolume,
+        toggleMute = player::toggleMute,
+        selectSubtitle = player::selectSubtitle,
+        selectAudio = player::selectAudioTrack,
+        toggleFullscreen = onToggleFullscreen,
+        openMenu = { poke(); onMenu(it) },
+        openPage = onOpenPage
+    )
 
     Box(
         Modifier
@@ -251,7 +269,7 @@ fun PlayerScreen(
             .focusRequester(focus)
             .focusable()
             .onPointerEvent(PointerEventType.Move) { poke() }
-            .pointerHoverIcon(if (controlsVisible) PointerIcon.Default else HiddenCursor)
+            .pointerHoverIcon(if (controlsVisible || ended) PointerIcon.Default else HiddenCursor)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 poke()
@@ -263,61 +281,41 @@ fun PlayerScreen(
                     Key.DirectionDown -> { player.setVolume(player.volume.intValue - 5); true }
                     Key.M -> { player.toggleMute(); true }
                     Key.F -> { onToggleFullscreen(); true }
-                    Key.N -> if (nextEpisodeTitle != null) { onNextEpisode(); true } else false
+                    Key.N -> if (neighbours.next != null) { onNextEpisode(); true } else false
                     Key.S -> if (skipIntroVisible) { skipIntro(); true } else false
                     else -> false
                 }
             }
     ) {
-        frame?.let { image ->
-            Image(
-                bitmap = image,
-                contentDescription = title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        poke(); player.togglePause()
-                    }
+        VideoFrame(player.frame, player.hdrFrame, names.title, onClick = { poke(); player.togglePause() })
+
+        if (ended) {
+            PlayerEndScreen(
+                title = names,
+                next = neighbours.next?.let { neighbours.nextInfo?.titles ?: PlayerTitle.of(it) },
+                nextInfo = neighbours.nextInfo,
+                onNextEpisode = onNextEpisode,
+                onWatchAgain = { player.open(request.url, 0) },
+                onOpenPage = onOpenPage,
+                onBack = onBack
             )
+            return@Box
+        }
+        error?.let { message ->
+            PlayerStage(info, state, actions) { CannotPlayCard(message, onBack, onDetails = { onMenu(PlayerMenu.DETAILS) }) }
+            return@Box
         }
 
-        if (buffering && error == null && !ended) {
+        if (!hasPicture) {
+            PlayerBackdrop(info)
+            PlayerLoading(names)
+        } else if (buffering) {
             CircularProgressIndicator(color = DesktopColors.Accent, modifier = Modifier.align(Alignment.Center).size(56.dp))
         }
 
-        error?.let { message ->
-            Overlay(Modifier.align(Alignment.Center)) {
-                Text("Playback error", color = DesktopColors.Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                Text(message, color = DesktopColors.TextPrimary, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(16.dp))
-                OutlinedButton(onClick = onBack) { Text("Back", color = DesktopColors.TextPrimary) }
-            }
-        }
-
-        if (ended) {
-            Overlay(Modifier.align(Alignment.Center)) {
-                Text("Finished", color = DesktopColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { player.open(request.url, 0) }) {
-                        ButtonLabel(DesktopIcons.Replay, "Watch again", color = DesktopColors.TextPrimary)
-                    }
-                    if (nextEpisodeTitle != null) {
-                        Button(onClick = onNextEpisode, colors = ButtonDefaults.buttonColors(containerColor = DesktopColors.Accent)) {
-                            ButtonLabel(DesktopIcons.SkipNext, "Next episode", bold = true)
-                        }
-                    } else {
-                        Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = DesktopColors.Accent)) { Text("Back") }
-                    }
-                }
-            }
-        }
-
-        // Paused (not before the first frame, not at the end): a big play button in the middle, like the TV.
+        // Paused (not before the first frame): a big play button in the middle, like the TV.
         AnimatedVisibility(
-            !isPlaying && !buffering && !ended && error == null && duration > 0,
+            !isPlaying && !buffering && duration > 0,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
@@ -326,382 +324,65 @@ fun PlayerScreen(
                 DesktopIcons.PlayArrow,
                 tooltipText("Play", "Space"),
                 onClick = { poke(); player.togglePause() },
-                size = 84.dp,
-                iconSize = 48.dp,
-                background = Color(0x99000000),
+                size = 92.dp,
+                iconSize = 54.dp,
+                background = DesktopColors.Surface.copy(alpha = .8f),
                 hoverBackground = DesktopColors.Accent
             )
         }
 
         AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
-                    .padding(start = 16.dp, end = 24.dp, top = 14.dp, bottom = 32.dp)
-            ) {
-                IconActionButton(DesktopIcons.ArrowBack, tooltipText("Back", "Esc"), onBack)
-                Spacer(Modifier.width(12.dp))
-                Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            PlayerTopBar(state, actions)
         }
-
-        AnimatedVisibility(controlsVisible && error == null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                    .padding(start = 16.dp, end = 16.dp, top = 48.dp, bottom = 12.dp)
-            ) {
-                val shownPosition = draggingTo?.let { (it * duration).toLong() } ?: position
-                ThinSlider(
-                    fraction = draggingTo ?: if (duration > 0) position.toFloat() / duration else 0f,
-                    onChange = { draggingTo = it; poke() },
-                    onChangeFinished = {
-                        draggingTo?.let { player.seekTo((it * duration).toLong()) }
-                        draggingTo = null
-                    },
-                    enabled = duration > 0,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconActionButton(
-                        if (isPlaying) DesktopIcons.Pause else DesktopIcons.PlayArrow,
-                        tooltipText(if (isPlaying) "Pause" else "Play", "Space"),
-                        { player.togglePause() },
-                        size = 48.dp,
-                        iconSize = 32.dp
-                    )
-                    val back = tooltipText("Back 10 seconds", "←")
-                    IconActionButton(DesktopIcons.Replay, back, { player.seekBy(-SEEK_STEP_MS) }) {
-                        SeekIcon(forward = false, seconds = (SEEK_STEP_MS / 1000).toInt(), contentDescription = back)
-                    }
-                    val forward = tooltipText("Forward 10 seconds", "→")
-                    IconActionButton(DesktopIcons.Replay, forward, { player.seekBy(SEEK_STEP_MS) }) {
-                        SeekIcon(forward = true, seconds = (SEEK_STEP_MS / 1000).toInt(), contentDescription = forward)
-                    }
-                    VolumeControl(player)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "${PlaybackTimeUtils.formatTime(shownPosition)} / ${PlaybackTimeUtils.formatTime(duration)}",
-                        color = Color(0xE6FFFFFF),
-                        fontSize = 14.sp
-                    )
-                    Spacer(Modifier.weight(1f))
-                    if (nextEpisodeTitle != null) NextEpisodeButton(nextEpisodeTitle, onNextEpisode)
-                    SubtitleMenu(player)
-                    AudioTrackMenu(player)
-                    IconActionButton(
-                        if (isFullscreen) DesktopIcons.FullscreenExit else DesktopIcons.Fullscreen,
-                        tooltipText(if (isFullscreen) "Exit full screen" else "Full screen", "F"),
-                        onToggleFullscreen
-                    )
-                }
-            }
+        AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
+            PlayerBottomBar(state, actions)
         }
 
         // Milestone O: shown during the intro whether the controls are showing or not (above them when they are).
         if (skipIntroVisible) {
             SkipIntroButton(
                 onClick = { poke(); skipIntro() },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = if (controlsVisible) 108.dp else 40.dp)
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = if (controlsVisible) 128.dp else 40.dp)
+            )
+        }
+        // FEAT-018: it stays while the controls show, because moving the mouse to it is what brings them up.
+        if (nextPromptVisible) {
+            NextEpisodePromptButton(
+                next = neighbours.next.orEmpty(),
+                onClick = onNextEpisode,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = if (controlsVisible) 128.dp else 40.dp)
             )
         }
     }
 }
 
+/** The picture; on its own, so a new frame redraws this and nothing else. */
 @Composable
-private fun SkipIntroButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    WithTooltip(tooltipText("Skip intro", "S"), modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (hovered) Color.White else Color(0xCC14171F))
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(onClick = onClick)
-                .padding(start = 16.dp, end = 18.dp, top = 10.dp, bottom = 10.dp)
-        ) {
-            val content = if (hovered) Color(0xFF111318) else Color.White
-            Icon(DesktopIcons.SkipNext, contentDescription = null, tint = content, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Skip intro", color = content, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+private fun VideoFrame(frame: State<ImageBitmap?>, hdrFrame: State<HdrFrame?>, title: String, onClick: () -> Unit) {
+    val modifier = Modifier
+        .fillMaxSize()
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+    val hdr = hdrFrame.value
+    if (hdr != null) {
+        Canvas(modifier, contentDescription = title) { drawHdrFrame(hdr) }
+        return
     }
+    Image(bitmap = frame.value ?: return, contentDescription = title, contentScale = ContentScale.Fit, modifier = modifier)
 }
 
-/** Pill with the skip icon and a label: an icon alone isn't clear enough for this one (L.2). */
-@Composable
-private fun NextEpisodeButton(nextTitle: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    WithTooltip(tooltipText("Next: $nextTitle", "N")) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .padding(end = 8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (hovered) Color(0x40FFFFFF) else Color(0x26FFFFFF))
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(onClick = onClick)
-                .padding(start = 14.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
-        ) {
-            Icon(DesktopIcons.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Next episode", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun VolumeControl(player: VlcPlayer) {
-    val volume by player.volume
-    val muted by player.isMuted
-    val silent = muted || volume == 0
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconActionButton(
-            if (silent) DesktopIcons.VolumeOff else DesktopIcons.VolumeUp,
-            tooltipText(if (muted) "Unmute" else "Mute", "M"),
-            { player.toggleMute() }
-        )
-        // VLC allows up to 150 %; the bar covers 0–150 like before.
-        ThinSlider(
-            fraction = if (muted) 0f else volume / MAX_VOLUME.toFloat(),
-            onChange = { player.setVolume((it * MAX_VOLUME).toInt()) },
-            color = Color.White,
-            modifier = Modifier.width(96.dp)
-        )
-    }
-}
-
-private const val MAX_VOLUME = 150
-
-/** Task K.1: Off + the subtitle tracks VLC found; hidden when there are none. */
-@Composable
-private fun SubtitleMenu(player: VlcPlayer) {
-    val tracks by player.subtitleTracks
-    val selected by player.selectedSubtitle
-    if (tracks.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconActionButton(DesktopIcons.Subtitles, "Subtitles", { open = true })
-        TrackMenu("Subtitles", open, listOf(AudioTrackOption(VlcTracks.OFF, TrackLabels.OFF)) + tracks, selected, onDismiss = { open = false }) {
-            player.selectSubtitle(it)
-        }
-    }
-}
-
-@Composable
-private fun AudioTrackMenu(player: VlcPlayer) {
-    val tracks by player.audioTracks
-    val selected by player.selectedAudioTrack
-    if (tracks.size < 2) return
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconActionButton(DesktopIcons.Audiotrack, "Audio track", { open = true })
-        TrackMenu("Audio", open, tracks, selected, onDismiss = { open = false }) { player.selectAudioTrack(it) }
-    }
-}
-
-/**
- * P.8: the track menu above its button: a heading, then one row per track (the language, then the format), the
- * chosen one checked. Up/Down move through the rows, Enter picks one, Esc closes the menu.
- */
-@Composable
-private fun TrackMenu(title: String, open: Boolean, tracks: List<AudioTrackOption>, selected: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
-    DropdownMenu(
-        expanded = open,
-        onDismissRequest = onDismiss,
-        containerColor = DesktopColors.Surface,
-        shape = RoundedCornerShape(DcTokens.Radius.CARD.dp),
-        modifier = Modifier.widthIn(min = 260.dp, max = 380.dp)
-    ) {
-        Text(
-            title,
-            style = DesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-            color = DesktopColors.TextTertiary,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp)
-        )
-        tracks.forEach { track ->
-            DesktopChoiceRow(
-                title = track.label,
-                supporting = track.detail,
-                selected = track.id == selected,
-                onClick = { onSelect(track.id); onDismiss() },
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
-        }
-    }
-}
-
-/**
- * Thin bar for seeking and volume: thicker on hover, with a thumb while hovered or dragged. Click or drag anywhere;
- * reports fractions 0–1 through [onChange], then [onChangeFinished] on release.
- */
-@Composable
-private fun ThinSlider(
-    fraction: Float,
-    onChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-    onChangeFinished: () -> Unit = {},
-    enabled: Boolean = true,
-    color: Color = DesktopColors.Accent
-) {
-    // The gesture handlers outlive recompositions; always call the latest callbacks (they capture the duration).
-    val change by rememberUpdatedState(onChange)
-    val finished by rememberUpdatedState(onChangeFinished)
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    var dragging by remember { mutableStateOf(false) }
-    var widthPx by remember { mutableIntStateOf(1) }
-    val active = enabled && (hovered || dragging)
-    val barHeight by animateDpAsState(if (active) 6.dp else 4.dp)
-    val thumbSize = 14.dp
-    val thumbPx = with(LocalDensity.current) { thumbSize.toPx() }
-    val current = fraction.coerceIn(0f, 1f)
-    fun at(x: Float) = (x / widthPx).coerceIn(0f, 1f)
-
-    Box(
-        contentAlignment = Alignment.CenterStart,
-        modifier = modifier
-            .height(24.dp)
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
-            .hoverable(interaction, enabled)
-            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                detectTapGestures { change(at(it.x)); finished() }
-            }
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragStart = { dragging = true; change(at(it.x)) },
-                    onDragEnd = { dragging = false; finished() },
-                    onDragCancel = { dragging = false; finished() }
-                ) { pointer, _ -> pointer.consume(); change(at(pointer.position.x)) }
-            }
-    ) {
-        Box(Modifier.fillMaxWidth().height(barHeight).clip(RoundedCornerShape(50)).background(Color(0x4DFFFFFF)))
-        Box(Modifier.fillMaxWidth(current).height(barHeight).clip(RoundedCornerShape(50)).background(color))
-        if (active) {
-            Box(
-                Modifier
-                    .offset { IntOffset((current * widthPx - thumbPx / 2).roundToInt(), 0) }
-                    .size(thumbSize)
-                    .background(color, CircleShape)
-            )
-        }
-    }
-}
-
-/** Text pill for the dialog-style screens (slow connection). */
-@Composable
-private fun ControlButton(label: String, onClick: () -> Unit, primary: Boolean = false) {
-    Text(
-        label,
-        color = Color.White,
-        fontSize = 14.sp,
-        fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal,
-        modifier = Modifier
-            .background(if (primary) DesktopColors.Accent else Color(0x33FFFFFF), RoundedCornerShape(50))
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-    )
-}
-
-@Composable
-private fun Overlay(modifier: Modifier, content: @Composable () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .width(460.dp)
-            .background(Color(0xEE16181D), RoundedCornerShape(12.dp))
-            .padding(24.dp)
-    ) { content() }
-}
-
-@Composable
-private fun PlayerMessage(title: String, message: String, onBack: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        Overlay(Modifier) {
-            Text(title, color = DesktopColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(12.dp))
-            Text(message, color = DesktopColors.TextSecondary, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(onClick = onBack) { Text("Back", color = DesktopColors.TextPrimary) }
-        }
-    }
-}
-
-private const val VLC_MISSING_TEXT = "VLC is not installed, so DriveCinema can't play videos yet."
-
-/** VLC missing: install it in place (apt/dnf after the password dialog, winget after the Windows prompt) or open the download page. */
-@Composable
-private fun VlcMissingMessage(title: String, onRetry: () -> Unit, onBack: () -> Unit) {
-    val plan = remember { VlcInstaller.plan() }
-    val scope = rememberCoroutineScope()
-    var installing by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-
-    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        Overlay(Modifier) {
-            Text(title, color = DesktopColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(12.dp))
-            val prompt = when (plan) {
-                is VlcInstaller.Plan.Install -> "$VLC_MISSING_TEXT\n\nInstall VLC now? ${plan.confirmNote}"
-                is VlcInstaller.Plan.OpenDownloadPage -> "$VLC_MISSING_TEXT\n\nDownload VLC (64-bit) from videolan.org, install it, then restart DriveCinema."
-            }
-            Text(prompt, color = DesktopColors.TextSecondary, textAlign = TextAlign.Center)
-            status?.let {
-                Spacer(Modifier.height(12.dp))
-                Text(it, color = DesktopColors.TextPrimary, textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(16.dp))
-            if (installing) {
-                CircularProgressIndicator(color = DesktopColors.Accent)
-                Spacer(Modifier.height(8.dp))
-                Text("Installing VLC… This can take a few minutes.", color = DesktopColors.TextSecondary)
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = onBack) { Text("Back", color = DesktopColors.TextPrimary) }
-                    when (plan) {
-                        is VlcInstaller.Plan.Install -> Button(
-                            onClick = {
-                                installing = true
-                                status = null
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) { VlcInstaller.install(plan.command) }
-                                    val found = result == VlcInstaller.Result.Installed && withContext(Dispatchers.IO) { VlcAvailability.recheck() }
-                                    installing = false
-                                    status = when (result) {
-                                        VlcInstaller.Result.Installed ->
-                                            if (found) null else "VLC is installed. Restart DriveCinema to start playing."
-                                        VlcInstaller.Result.Cancelled -> "Installation cancelled. Nothing was changed."
-                                        is VlcInstaller.Result.Failed ->
-                                            "Installing VLC failed:\n${result.detail}\n\n${plan.manualHint}"
-                                    }
-                                    if (found) onRetry()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DesktopColors.Accent)
-                        ) { Text("Install VLC") }
-                        is VlcInstaller.Plan.OpenDownloadPage -> Button(
-                            onClick = {
-                                if (!BrowserLauncher.open(plan.url)) status = "Open ${plan.url} in your browser."
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DesktopColors.Accent)
-                        ) { Text("Open download page") }
-                    }
-                }
-            }
-        }
+/** BUG-043: an HDR frame, fitted like [ContentScale.Fit] and tone-mapped by [HdrShader]. */
+internal fun DrawScope.drawHdrFrame(frame: HdrFrame) {
+    val scale = minOf(size.width / frame.width, size.height / frame.height)
+    val width = frame.width * scale
+    val height = frame.height * scale
+    val left = (size.width - width) / 2
+    val top = (size.height - height) / 2
+    val shader = HdrShader.make(frame, Matrix33.makeTranslate(left, top).makeConcat(Matrix33.makeScale(scale))) ?: return
+    val paint = Paint().apply { this.shader = shader }
+    try {
+        drawIntoCanvas { it.skiaCanvas.drawRect(Rect.makeXYWH(left, top, width, height), paint) }
+    } finally {
+        paint.close()
+        shader.close()
     }
 }

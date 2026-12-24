@@ -51,12 +51,13 @@ object DcTokens {
         const val CARD_FOCUS_BLUE: Long = 0xFF4D88FF
     }
 
-    /** Corner radii in dp. Pills (fully round) only for chips and status. */
+    /** Corner radii in dp. [PILL] is a full capsule for nav tabs, action pills, buttons, and chips. */
     object Radius {
         const val TAG = 6
         const val CONTROL = 10
         const val CARD = 14
         const val SHEET = 20
+        const val PILL = 999
     }
 
     /** Spacing steps in dp. */
@@ -146,7 +147,7 @@ object DcTokens {
         buttonHeight = 48,
         smallButtonHeight = 40,
         rowMinHeight = 64,
-        iconSize = 28,
+        iconSize = 24,
         sideMargin = 48
     )
 
@@ -161,7 +162,7 @@ object DcTokens {
             caption = TextStyleSpec(12, 16, 400)
         ),
         buttonHeight = 40,
-        smallButtonHeight = 32,
+        smallButtonHeight = 36,
         rowMinHeight = 56,
         iconSize = 20,
         sideMargin = 40

@@ -22,10 +22,10 @@ class VlcInstallerTest {
     }
 
     @Test
-    fun fedoraInstallsWithDnfAndExplainsRpmFusionOnFailure() {
+    fun fedoraInstallsWithDnfAndShowsTheCommandOnFailure() {
         val plan = VlcInstaller.plan("Linux", onPath = { it == "pkexec" || it == "dnf" })
         assertEquals(VlcInstaller.Plan.Install(listOf("pkexec", "dnf", "install", "-y", "vlc"), VlcInstaller.DNF_HINT), plan)
-        assertTrue(VlcInstaller.DNF_HINT.contains("RPM Fusion"))
+        assertTrue(VlcInstaller.DNF_HINT.contains("sudo dnf install vlc"))
         assertEquals(VlcInstaller.Result.Failed("dnf exited with code 1"), VlcInstaller.install(VlcInstaller.DNF_COMMAND) { 1 to "" })
     }
 

@@ -2,7 +2,10 @@ package com.drivecinema.app.ui.setup
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.onNodeWithTag
+import com.drivecinema.app.core.network.FolderValidationResult
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -16,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.drivecinema.app.core.model.DriveFolder
-import com.drivecinema.app.core.model.FolderPickerSections
 import com.drivecinema.app.theme.DriveCinemaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -27,7 +29,7 @@ import org.robolectric.annotation.Config
 
 /** UI polish (Option A): the phone's library picker, its top bar, overflow menu, search and folded shared section. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class PhoneFolderPickerTest {
 
     @get:Rule
@@ -39,9 +41,7 @@ class PhoneFolderPickerTest {
         DriveFolder(id = "s1", name = "03_alkalom", ownedByMe = false, ownerName = "nagysz")
     )
 
-    private val many = (1..FolderPickerSections.SEARCH_THRESHOLD).map { DriveFolder(id = "m$it", name = "Course $it") } +
-        DriveFolder(id = "mx", name = "Mestintorai") +
-        DriveFolder(id = "sx", name = "Mestintorai notes", ownedByMe = false, ownerName = "kitti")
+    private val used = mutableListOf<String>()
 
     private fun show(
         folders: List<DriveFolder> = few,
@@ -56,7 +56,8 @@ class PhoneFolderPickerTest {
                     folders = folders,
                     isLoading = false,
                     isValidating = false,
-                    onFolderSelected = {},
+                    onFolderSelected = { used += it.id },
+                    lookInside = { if (it.id == "m2") FolderValidationResult.Invalid("nothing") else FolderValidationResult.Valid("f", "s") },
                     onRefreshClick = onRefresh,
                     onSignOutClick = onSignOut,
                     currentFolderId = currentFolderId,
@@ -77,7 +78,7 @@ class PhoneFolderPickerTest {
         show(currentFolderId = "m1")
 
         composeTestRule.onNode(hasText("Streaming") and hasClickAction()).assertIsNotFocused()
-        composeTestRule.onNodeWithText(PhoneFolderPickerLabels.CURRENT).assertIsDisplayed()
+        composeTestRule.onNodeWithText(FolderPickerTexts.CURRENT, substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -85,18 +86,40 @@ class PhoneFolderPickerTest {
         show()
 
         composeTestRule.onAllNodesWithContentDescription("Back").assertCountEquals(0)
-        composeTestRule.onNodeWithText(PhoneFolderPickerLabels.TITLE).assertIsDisplayed()
+        composeTestRule.onNodeWithText(FolderPickerTexts.TITLE).assertIsDisplayed()
     }
 
     @Test
-    fun theOverflowMenuRefreshes() {
+    fun theTopBarRefreshes() {
         var refreshes = 0
         show(onRefresh = { refreshes++ })
 
-        composeTestRule.onNodeWithContentDescription(PhoneFolderPickerLabels.MORE_OPTIONS).performClick()
-        composeTestRule.onNodeWithText(PhoneFolderPickerLabels.REFRESH).performClick()
+        composeTestRule.onNodeWithContentDescription(FolderPickerTexts.REFRESH).performClick()
         assertEquals(1, refreshes)
-        composeTestRule.onAllNodesWithText(PhoneFolderPickerLabels.REFRESH).assertCountEquals(0)
+    }
+
+    /** FEAT-012: the recommended folder is picked to begin with, and only the button uses a folder. */
+    @Test
+    fun theRecommendedFolderIsPickedAndTheButtonUsesIt() {
+        show()
+
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        composeTestRule.onNodeWithText("Films").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Use Streaming").performClick()
+        composeTestRule.onNodeWithText("03_alkalom").performClick()
+        assertEquals(listOf("m1"), used)
+        composeTestRule.onNodeWithText("Use 03_alkalom").performClick()
+        assertEquals(listOf("m1", "s1"), used)
+    }
+
+    @Test
+    fun aFolderWithoutALibraryCannotBeUsed() {
+        show()
+
+        composeTestRule.onNodeWithText("Beadando").performClick()
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        composeTestRule.onNodeWithTag("folder_picker_use").assertIsNotEnabled()
+        composeTestRule.onAllNodesWithText("No Films or Series folder and no videos inside").assertCountEquals(2)
     }
 
     @Test
@@ -104,7 +127,7 @@ class PhoneFolderPickerTest {
         var signOuts = 0
         show(onSignOut = { signOuts++ })
 
-        composeTestRule.onNodeWithContentDescription(PhoneFolderPickerLabels.MORE_OPTIONS).performClick()
+        composeTestRule.onNodeWithContentDescription("More options").performClick()
         composeTestRule.onNodeWithText("Sign out").performClick()
         composeTestRule.onNodeWithText("Sign out?").assertIsDisplayed()
         assertEquals(0, signOuts)
@@ -114,30 +137,15 @@ class PhoneFolderPickerTest {
     }
 
     @Test
-    fun aFewFoldersNeedNoSearchBox() {
+    fun searchKeepsMatchesAndSaysWhenThereAreNone() {
         show()
 
-        composeTestRule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
-    }
-
-    @Test
-    fun searchFiltersAndShowsSharedMatchesUnfolded() {
-        show(folders = many)
-
-        composeTestRule.onAllNodesWithText("Mestintorai notes").assertCountEquals(0)
-        composeTestRule.onNode(hasSetTextAction()).performTextInput("mest")
-
-        composeTestRule.onNodeWithText("Mestintorai").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Mestintorai notes").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("Course 1").assertCountEquals(0)
-    }
-
-    @Test
-    fun aSearchWithNoMatchSaysSo() {
-        show(folders = many)
+        composeTestRule.onNode(hasSetTextAction()).performTextInput("bead")
+        composeTestRule.onNodeWithText("Beadando").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("03_alkalom").assertCountEquals(0)
 
         composeTestRule.onNode(hasSetTextAction()).performTextInput("zzz")
-        composeTestRule.onNodeWithText("No folders match \"zzz\".").assertIsDisplayed()
+        composeTestRule.onNodeWithText("No folders match \"beadzzz\".").assertIsDisplayed()
     }
 
     @Test
@@ -145,6 +153,6 @@ class PhoneFolderPickerTest {
         show(currentFolderId = "s1")
 
         composeTestRule.onNodeWithText("03_alkalom").assertIsDisplayed()
-        composeTestRule.onNodeWithText(PhoneFolderPickerLabels.CURRENT).assertIsDisplayed()
+        composeTestRule.onNodeWithText(FolderPickerTexts.CURRENT, substring = true).assertIsDisplayed()
     }
 }

@@ -64,7 +64,7 @@ A common source of confusion is the difference between a file extension and its 
   * **DTS:** Conditional. Works if the TV or connected HDMI soundbar supports DTS passthrough.
 
 ### 3.3 Desktop app (Linux, Windows)
-* Playback uses the VLC installed on the computer, which decodes AC-3, E-AC-3 and DTS itself, so these tracks play with sound on the desktop (see [`DESKTOP.md`](DESKTOP.md)).
+* Playback uses the VLC installed on the computer, which decodes AC-3, E-AC-3 and DTS itself, so these tracks play with sound on the desktop.
 * VLC must be installed: if it's missing, the player offers **Install VLC**.
 
 ---
@@ -92,7 +92,7 @@ Streaming/                     <-- Root library folder
 
 ### 4.1 Folder Naming Rules
 1. **Root Folder:** Name the top-level folder **`Streaming`**. On first sign-in, DriveCinema automatically picks it when it is the only folder with that name your account can see; otherwise you choose from the folder list. Any other name works too.
-2. **Films Subfolder:** Name it **`Films`** (capitalisation doesn't matter). Movie files can sit directly in it or in subfolders at any depth. Video files placed directly in the root folder are also indexed as movies.
+2. **Films Subfolder:** Name it **`Films`** (capitalisation doesn't matter). Movie files can sit directly in it or in subfolders at any depth. A subfolder named `Title (Year)` names the film in it, whatever the file is called. Video files placed directly in the root folder are also indexed as movies.
 3. **Series Subfolder:** Name it **`Series`**. Each folder inside is one show — **the folder name is the show name** (a year is allowed, e.g. `Doctor Who (2005)`).
 4. **Season Folders:** Inside a show, use `Season 1`, `Season 01` or `S1`. The season number is taken from this folder name. Episodes may also sit directly in the show folder if their file name includes the show name (`Show - S02E05.mkv`); otherwise they count as season 1.
 5. **Recognised video files:** `.mp4`, `.mkv`, `.avi`, `.mov`, `.wmv`, `.m4v`, `.webm`, `.ts`.
@@ -142,13 +142,13 @@ DriveCinema connects to The Movie Database (TMDB) to download official posters, 
 
 ### 7.1 Current Status
 * **Google Drive Streaming:** **Verified & Active.**
-* **Desktop:** local folders are available and were checked on the Linux laptop and on Windows (account menu → **Local folders** → **Add folder**).
+* **Desktop:** local folders are available and were checked on the Linux laptop and on Windows (account menu → **Folders** → **Add folder**).
 * **Phone and TV:** checked on 2026-10-20 on the developer's phone (adding a folder, local playback, merging a Drive and a local copy) and TV (the "not supported" message on a TV without a folder picker; local playback on a TV with one is untested). Still new, so please report problems:
   * **Choosing a local folder:** on phones via **Account → Add Local Folder**. On TVs without a system folder picker the app shows "Local Storage (Not Supported)".
   * **Playing local files from the library:** saved folders are scanned when you add them and every time the app starts.
 
 ### 7.1.1 How local folders work
-* Use the same layout and naming as on Google Drive (`Films/`, `Series/<Show>/<Season n>/`).
+* Use the same layout and naming as on Google Drive (`Films/`, `Series/<Show>/<Season n>/`). On the desktop a folder of downloads works too: choose Films or Series in its menu, and DriveCinema shows the downloads under their real titles. The files keep their names.
 * If a film or episode exists both on Drive and on the device, DriveCinema shows it **once** and plays the **local copy** (instant start, works offline). Watch progress carries over between both copies.
 * A local file is linked automatically only when the match is certain (same title **and** year, or same show + season + episode). Otherwise it is added as its own title and listed under **Account → Review possible duplicates**, where you choose "same title" or "keep separate".
 * Removing a folder (or losing access to it) hides its videos; nothing is deleted and watch history is kept.
@@ -162,16 +162,16 @@ DriveCinema connects to The Movie Database (TMDB) to download official posters, 
 ### 7.3 Streaming from your PC (phone, TV, another computer)
 The desktop app can share its local folders with your other devices at home, so they play those videos without
 uploading them to Drive. Checked by the developer on 2026-10-25 (home PC sharing; phone, TV and laptop as clients).
-* **On the PC:** account menu → **Local folders** (add your folders), then **Share with my devices** → turn on
-  **Share my local folders**. The PC must stay on, with DriveCinema open. Windows asks once whether DriveCinema may
+* **On the PC:** account menu → **Folders** (add your folders), then turn on **Stream** for those your devices may
+  play. The PC must stay on, with DriveCinema open. Windows asks once whether DriveCinema may
   communicate on networks: allow **Private networks** only (on public networks sharing stays blocked).
-* **Pair each device once:** on the PC, **Pair a device** shows a 6-character code. Phone or TV: **Account → My PCs →
+* **Pair each device once:** on the PC, **Folders → My devices → Pair** shows a 6-character code. Phone or TV: **Account → My PCs →
   Search this network** → enter the code → **Pair**. Another computer: account menu → **Play from another PC**.
 * **In the library:** the PC's titles appear with the others; a title that is also on Drive stays one title and plays
   from the PC at home, from Drive when the PC is off. When the connection is too slow for a film, DriveCinema offers
   **Play from Drive** (if the film is also on Drive) or **Play from the PC anyway**.
 * **Away from home:** only through a VPN such as Tailscale: install it on the PC and the phone (same Tailscale
-  account), turn on **Allow streaming over a VPN** on the PC and enter the address it shows in **My PCs → Tailscale
+  account), turn on **Away from home, with Tailscale** on the PC's Folders page and enter the address it shows in **My PCs → Tailscale
   address** on the phone.
 * **Privacy:** paired devices can only list and play the videos in the shared folders, nothing else on the PC, and
   get no Google sign-in. The connection is encrypted. Remove a device on the PC under **Paired devices → Remove**.

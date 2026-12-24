@@ -2,6 +2,8 @@ package com.drivecinema.app.ui.naming
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.drivecinema.app.core.devicesync.DeviceSyncRunner.Trigger
+import com.drivecinema.app.core.devicesync.FolderWishes
 import com.drivecinema.app.core.metadata.NamingGuide
 import com.drivecinema.app.core.metadata.SeriesFolderListing
 import com.drivecinema.app.core.metadata.TmdbClient
@@ -31,5 +33,8 @@ class NamingDeps(
     val tmdb: TmdbClient,
     val tmdbAvailable: Boolean,
     /** Reads Drive series folder [seriesFolderId] (its name and videos) off the main thread; throws when it can't. */
-    val readSeriesFolder: suspend (seriesFolderId: String) -> SeriesFolderListing
+    val readSeriesFolder: suspend (seriesFolderId: String) -> SeriesFolderListing,
+    /** FEAT-031: the folders asked for on this device; [syncFolders] tells the PC, or reads its answer. */
+    val folderWishes: FolderWishes? = null,
+    val syncFolders: (Trigger) -> Unit = {}
 )

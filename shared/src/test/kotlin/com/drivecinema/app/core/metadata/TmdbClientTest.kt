@@ -230,6 +230,58 @@ class TmdbClientTest {
     }
 
     @Test
+    fun episodesAreAskedInALanguageOnlyWhenWanted() = runBlocking {
+        val server = MockWebServer()
+        repeat(4) { server.enqueue(MockResponse().setBody("""{"episodes": [{"episode_number": 1, "name": "Törés"}]}""")) }
+        server.start()
+        val source = CachedTmdbEpisodeSource(TmdbClient(apiKey = "k", baseUrl = server.url("/3").toString().removeSuffix("/")))
+
+        source.episodes(1, 2)
+        assertNull(server.takeRequest().requestUrl!!.queryParameter("language"))
+        assertEquals("Törés", source.episodes(1, 2, "hu-HU").getOrThrow().single().name)
+        assertEquals("hu-HU", server.takeRequest().requestUrl!!.queryParameter("language"))
+        source.episodes(1, 2)
+        source.episodes(1, 2, "hu-HU")
+        assertEquals("each language is kept", 2, server.requestCount)
+        server.shutdown()
+    }
+
+    /** BUG-025: the season order is TVDB's, else "Seasons", else another season list long enough. */
+    @Test
+    fun theSeasonOrderComesFromTheBestGroup() = runBlocking {
+        val server = MockWebServer()
+        fun order(vararg groups: String) = """{"groups": [${groups.withIndex().joinToString(",") { (i, name) ->
+            """{"name": "$name", "order": $i, "episodes": [{"season_number": 1, "episode_number": ${i + 1}, "name": "$name", "order": 0}]}"""
+        }}]}"""
+        var list = ""
+        val bodies = mapOf("tvdb" to order("Specials", "Season 1", "Season 2"), "seasons" to order("Season 1", "Season 2", "Season 3: Part 1", "Season 3: Part 2"),
+            "tv" to order("Specials", "First", "Second"))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().setBody(
+                if (request.path!!.contains("episode_groups")) """{"results": [$list]}""" else bodies.getValue(request.requestUrl!!.pathSegments.last())
+            )
+        }
+        server.start()
+        val client = TmdbClient(apiKey = "k", baseUrl = server.url("/3").toString().removeSuffix("/"))
+        val arcs = """{"id": "arcs", "name": "Story Arcs", "type": 5, "group_count": 7}"""
+        val tvdb = """{"id": "tvdb", "name": "TVDB Order", "type": 7, "group_count": 3}"""
+        val seasons = """{"id": "seasons", "name": "Seasons", "type": 6, "group_count": 4}"""
+        val tv = """{"id": "tv", "name": "Broadcast", "type": 7, "group_count": 3}"""
+
+        list = listOf(arcs, tv, seasons, tvdb).joinToString(",")
+        assertEquals(setOf(0, 1, 2), client.getTvdbOrder(1, setOf(2)).getOrThrow().keys)
+        val third = client.getTvdbOrder(1, setOf(3)).getOrThrow()
+        assertEquals("TVDB's has no season 3", setOf(1, 2, 3), third.keys)
+        assertEquals("both parts are season 3", listOf("Season 3: Part 1", "Season 3: Part 2"), third.getValue(3).map { it.name })
+        list = listOf(arcs, tv).joinToString(",")
+        assertEquals("a place in the list is the number", "Second", client.getTvdbOrder(1, setOf(2)).getOrThrow().getValue(2).single().name)
+        assertTrue("too short", client.getTvdbOrder(1, setOf(9)).getOrThrow().isEmpty())
+        list = arcs
+        assertTrue("story arcs aren't seasons", client.getTvdbOrder(1, setOf(2)).getOrThrow().isEmpty())
+        server.shutdown()
+    }
+
+    @Test
     fun testHasApiKey() {
         assertTrue(TmdbClient(apiKey = "key123").hasApiKey())
         org.junit.Assert.assertFalse(TmdbClient(apiKey = null).hasApiKey())
@@ -258,5 +310,100 @@ class TmdbClientTest {
         org.junit.Assert.assertFalse("Should not include api_key in query when Bearer is used", recorded.path!!.contains("api_key="))
 
         server.shutdown()
+    }
+
+    private fun withTmdb(body: String, code: Int = 200, test: suspend (TmdbClient, MockWebServer) -> Unit) = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+            test(TmdbClient(apiKey = "test_key", baseUrl = server.url("/3").toString().removeSuffix("/")), server)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun searchesReadTheOriginWithoutAnotherRequest() {
+        withTmdb("""{"results":[{"id":129,"title":"Spirited Away","original_language":"ja"}]}""") { client, server ->
+            assertEquals("ja", client.searchMovie("Spirited Away", null).getOrThrow()!!.originalLanguage)
+            assertEquals(1, server.requestCount)
+        }
+        withTmdb("""{"results":[{"id":1,"name":"Show","original_language":"en","origin_country":["US","JP"]}]}""") { client, server ->
+            val show = client.searchSeries("Show").getOrThrow()!!
+            assertEquals("en", show.originalLanguage)
+            assertEquals(listOf("US", "JP"), show.originCountries)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun aMissingLanguageIsNull() {
+        for (language in listOf("null", "\"\"")) {
+            withTmdb("""{"id":1,"title":"Film","original_language":$language}""") { client, _ ->
+                assertNull(client.getMovieDetails(1).getOrThrow().originalLanguage)
+            }
+        }
+    }
+
+    @Test
+    fun movieDetailsHaveOriginRuntimeAndGenres() {
+        val film = """"id":129,"title":"Spirited Away","original_language":"ja","runtime":125,"genres":[{"id":16,"name":"Animation"}],
+            "production_countries":[{"iso_3166_1":"US","name":"United States of America"}]"""
+        withTmdb("""{$film,"origin_country":["JP"]}""") { client, server ->
+            val details = client.getMovieDetails(129).getOrThrow()
+            assertEquals("ja", details.originalLanguage)
+            assertEquals(listOf("JP"), details.originCountries)
+            assertEquals(7_500, details.runtimeSeconds)
+            assertEquals(listOf("Animation"), details.genres)
+            assertEquals("/3/movie/129", server.takeRequest().requestUrl!!.encodedPath)
+        }
+        withTmdb("{$film}") { client, _ ->
+            assertEquals("the producers, when TMDB lists no origin", listOf("US"), client.getMovieDetails(129).getOrThrow().originCountries)
+        }
+    }
+
+    @Test
+    fun movieDetailsHaveTheCollectionAndTheReleaseDate() {
+        val collection = """{"id":2344,"name":"The Matrix Collection","poster_path":"/p.jpg","backdrop_path":null}"""
+        withTmdb("""{"id":604,"title":"The Matrix Reloaded","release_date":"2003-05-15","belongs_to_collection":$collection}""") { client, _ ->
+            val details = client.getMovieDetails(604).getOrThrow()
+            assertEquals(TmdbCollection(2344, "The Matrix Collection", "/p.jpg", null), details.collection)
+            assertEquals("2003-05-15", details.releaseDate)
+        }
+        withTmdb("""{"id":1,"title":"Alone","release_date":"","belongs_to_collection":null}""") { client, _ ->
+            val details = client.getMovieDetails(1).getOrThrow()
+            assertNull(details.collection)
+            assertNull(details.releaseDate)
+        }
+    }
+
+    @Test
+    fun aCollectionHasADescriptionOrNone() {
+        withTmdb("""{"id":2344,"name":"The Matrix Collection","overview":"Neo.","parts":[]}""") { client, server ->
+            assertEquals("Neo.", client.getCollectionOverview(2344).getOrThrow())
+            assertEquals("/3/collection/2344", server.takeRequest().requestUrl!!.encodedPath)
+        }
+        withTmdb("""{"id":2344,"overview":""}""") { client, _ -> assertNull(client.getCollectionOverview(2344).getOrThrow()) }
+        withTmdb("{}", code = 500) { client, _ -> assertTrue(client.getCollectionOverview(2344).isFailure) }
+    }
+
+    @Test
+    fun tvDetailsHaveTheOrigin() = withTmdb("""{"id":37854,"name":"One Piece","original_language":"ja","origin_country":["JP"]}""") { client, server ->
+        val details = client.getTvDetails(37854).getOrThrow()
+        assertEquals("ja", details.originalLanguage)
+        assertEquals(listOf("JP"), details.originCountries)
+        assertEquals("/3/tv/37854", server.takeRequest().requestUrl!!.encodedPath)
+    }
+
+    @Test
+    fun detailsFailOnAnErrorAndWithoutAKey() {
+        withTmdb("{}", code = 404) { client, _ ->
+            assertEquals(404, (client.getMovieDetails(1).exceptionOrNull() as TmdbHttpException).code)
+        }
+        runBlocking {
+            assertTrue(TmdbClient(apiKey = "").getMovieDetails(1).isFailure)
+            assertTrue(TmdbClient(apiKey = null).getTvDetails(1).isFailure)
+        }
     }
 }

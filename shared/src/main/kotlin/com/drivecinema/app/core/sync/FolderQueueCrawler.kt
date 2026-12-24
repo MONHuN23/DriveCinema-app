@@ -1,6 +1,11 @@
 package com.drivecinema.app.core.sync
 
+import com.drivecinema.app.core.database.DriveFileInfo
+import com.drivecinema.app.core.metadata.ExtraVideos
+import com.drivecinema.app.core.metadata.FilmLayout
+import com.drivecinema.app.core.metadata.MediaFilenameParser
 import com.drivecinema.app.core.metadata.MediaInfoFormat
+import com.drivecinema.app.core.metadata.MovieParseResult
 import com.drivecinema.app.core.metadata.SeriesFolderListing
 import com.drivecinema.app.core.metadata.SeriesLayout
 import com.drivecinema.app.core.metadata.VideoFiles
@@ -28,19 +33,8 @@ data class CrawledLibrary(
 )
 
 /**
- * Task L.3: size and, for videos Drive has processed, resolution and length, from the same listing request
- * (`size`, `videoMediaMetadata`); no extra Drive calls. Null = Drive didn't say.
- */
-data class DriveFileInfo(
-    val sizeBytes: Long? = null,
-    val widthPx: Int? = null,
-    val heightPx: Int? = null,
-    val durationMs: Long? = null,
-    val container: String? = null
-)
-
-/**
  * Lists a Drive library: Films (any depth), videos in the library root, and Series (show → season → episode).
+ * Samples and trailers ([ExtraVideos]) are left out.
  *
  * Task N.1: the crawl goes level by level, and the folders of one level are listed together, up to
  * [maxParentsPerQuery] per request (`'a' in parents or 'b' in parents …`, with each file's `parents`), so the number of
@@ -101,6 +95,7 @@ class FolderQueueCrawler(
         //    and the library root rides along with the first level.
         var filmLevel = listOfNotNull(filmsFolderId)
         val filmsQueued = filmLevel.toMutableSet()
+        val filmFolderNames = mutableMapOf<String, String>() // not the Films folder itself: it names no film
         var seriesLevel = listOfNotNull(seriesFolderId)
         var seriesDepth = 0
         var firstLevel = true
@@ -110,13 +105,17 @@ class FolderQueueCrawler(
 
             val nextFilmLevel = mutableListOf<String>()
             for (currentFolder in filmLevel) {
+                val folderName = filmFolderNames[currentFolder]
+                val videos = childrenOf(currentFolder).filter { isInLibrary(it, folderName) }.map { it.name }
+                val names = FilmLayout.read(folderName, videos)
                 for (item in childrenOf(currentFolder)) {
                     if (isFolder(item.mimeType)) {
                         folderScope.add(item.id)
+                        filmFolderNames[item.id] = item.name
                         if (filmsQueued.add(item.id)) nextFilmLevel.add(item.id)
-                    } else if (isVideo(item.mimeType, item.name)) {
+                    } else if (isInLibrary(item, folderName)) {
                         remember(item)
-                        movies.add(movie(item, parentFolderId = currentFolder))
+                        movies.add(movie(item, names.getValue(item.name), parentFolderId = currentFolder))
                     }
                 }
             }
@@ -130,9 +129,9 @@ class FolderQueueCrawler(
         if (rootFolderId != null) {
             listAll(listOf(rootFolderId))
             for (item in childrenOf(rootFolderId)) {
-                if (isVideo(item.mimeType, item.name)) {
+                if (isInLibrary(item, null)) {
                     remember(item)
-                    movies.add(movie(item, parentFolderId = rootFolderId))
+                    movies.add(movie(item, MediaFilenameParser.parseMovie(item.name), parentFolderId = rootFolderId))
                 }
             }
         }
@@ -143,7 +142,7 @@ class FolderQueueCrawler(
                 if (!isFolder(seriesFolder.mimeType)) continue
                 folderScope.add(seriesFolder.id)
 
-                val parsedSeries = com.drivecinema.app.core.metadata.MediaFilenameParser.parseMovie(seriesFolder.name)
+                val parsedSeries = MediaFilenameParser.parseFolder(seriesFolder.name)
                 seriesList.add(
                     SeriesEntity(
                         id = seriesFolder.id,
@@ -153,13 +152,18 @@ class FolderQueueCrawler(
                 )
 
                 // Series subfolders (Seasons or direct episodes)
+                fun keysOf(folderId: String, seasonFolderName: String?) = SeriesLayout.episodeKeys(
+                    seasonFolderName, childrenOf(folderId).filter { isInLibrary(it, seasonFolderName ?: seriesFolder.name) }.map { it.name }, parsedSeries.cleanTitle
+                )
+                val directKeys = keysOf(seriesFolder.id, null)
                 for (seasonChild in childrenOf(seriesFolder.id)) {
                     if (isFolder(seasonChild.mimeType)) {
                         folderScope.add(seasonChild.id)
+                        val seasonKeys = keysOf(seasonChild.id, seasonChild.name)
                         for (epItem in childrenOf(seasonChild.id)) {
-                            if (isVideo(epItem.mimeType, epItem.name)) {
+                            if (isInLibrary(epItem, seasonChild.name)) {
                                 remember(epItem)
-                                val key = SeriesLayout.episodeKey(seasonChild.name, epItem.name)
+                                val key = seasonKeys.getValue(epItem.name)
                                 episodes.add(
                                     MediaItemEntity(
                                         id = epItem.id,
@@ -173,9 +177,9 @@ class FolderQueueCrawler(
                                 )
                             }
                         }
-                    } else if (isVideo(seasonChild.mimeType, seasonChild.name)) {
+                    } else if (isInLibrary(seasonChild, seriesFolder.name)) {
                         remember(seasonChild)
-                        val key = SeriesLayout.episodeKey(null, seasonChild.name)
+                        val key = directKeys.getValue(seasonChild.name)
                         episodes.add(
                             MediaItemEntity(
                                 id = seasonChild.id,
@@ -203,10 +207,10 @@ class FolderQueueCrawler(
         val top = fetchChildrenOf(listOf(seriesFolderId), accessToken)[seriesFolderId].orEmpty()
         val seasonFolders = top.filter { isFolder(it.mimeType) }
         val inSeasons = if (seasonFolders.isEmpty()) emptyMap() else fetchChildrenOf(seasonFolders.map { it.id }, accessToken)
-        val files = top.filter { isVideo(it.mimeType, it.name) }
+        val files = top.filter { isInLibrary(it, seriesFolderName) }
             .map { SeriesFolderListing.ListedFile(it.id, it.name, seriesFolderId, seasonFolderName = null) } +
             seasonFolders.flatMap { folder ->
-                inSeasons[folder.id].orEmpty().filter { isVideo(it.mimeType, it.name) }
+                inSeasons[folder.id].orEmpty().filter { isInLibrary(it, folder.name) }
                     .map { SeriesFolderListing.ListedFile(it.id, it.name, folder.id, folder.name) }
             }
         return SeriesFolderListing(seriesFolderId, seriesFolderName, files, seasonFolders.map { it.name })
@@ -234,16 +238,13 @@ class FolderQueueCrawler(
     suspend fun readSeriesFolder(seriesFolderId: String, accessToken: String): SeriesFolderListing =
         listSeriesFolder(seriesFolderId, folderName(seriesFolderId, accessToken), accessToken)
 
-    private fun movie(item: RawDriveFile, parentFolderId: String): MediaItemEntity {
-        val parsedMovie = com.drivecinema.app.core.metadata.MediaFilenameParser.parseMovie(item.name)
-        return MediaItemEntity(
-            id = item.id,
-            type = MediaType.MOVIE,
-            title = parsedMovie.cleanTitle,
-            year = parsedMovie.year,
-            parentFolderId = parentFolderId
-        )
-    }
+    private fun movie(item: RawDriveFile, name: MovieParseResult, parentFolderId: String) = MediaItemEntity(
+        id = item.id,
+        type = MediaType.MOVIE,
+        title = name.cleanTitle,
+        year = name.year,
+        parentFolderId = parentFolderId
+    )
 
     /** Children of each of [folderIds], [maxParentsPerQuery] folders per request. */
     private suspend fun fetchChildrenOf(folderIds: List<String>, accessToken: String): Map<String, List<RawDriveFile>> {
@@ -331,6 +332,10 @@ class FolderQueueCrawler(
 
         return results
     }
+
+    /** A video that isn't only a sample or a trailer ([ExtraVideos]). */
+    private fun isInLibrary(file: RawDriveFile, folderName: String?): Boolean =
+        isVideo(file.mimeType, file.name) && !ExtraVideos.isExtra(file.name, folderName)
 
     private fun cleanTitle(name: String): String {
         return name.substringBeforeLast('.')

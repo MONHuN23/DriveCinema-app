@@ -8,7 +8,7 @@ class NeedsReviewException(message: String) : IOException(message)
 
 /**
  * Task I.1: finds the Drive folder for an [ImportTarget.Upload] path below the library root, creating only the
- * missing show and season folders. `Films` and `Series` must already exist (they are the library's own layout);
+ * missing show, season and film folders. `Films` and `Series` must already exist (they are the library's own layout);
  * existing folders are reused (see [DriveFolderMatcher]) and never renamed or moved. Created folders are cached, so
  * episodes uploaded one after another never create a second "Season 01".
  */
@@ -50,9 +50,10 @@ class DriveFolderPathResolver(private val drive: DriveWriteClient, private val l
         }
     }
 
-    /** Only the two shapes the resolver produces: `Films` or `Series/<Show>/Season NN`. Anything else is a bug. */
+    /** Only the library's own shapes: `Films`, `Films/<Film>` or `Series/<Show>/Season NN`. Anything else is a bug. */
     private fun requireLibraryLayout(path: List<String>) {
         val valid = path == listOf(ImportTargetResolver.FILMS_FOLDER) ||
+            (path.size == 2 && path[0] == ImportTargetResolver.FILMS_FOLDER && path[1].isNotBlank()) ||
             (path.size == 3 && path[0] == ImportTargetResolver.SERIES_FOLDER && path[1].isNotBlank() &&
                 MediaFilenameParser.parseSeasonFolderOrNull(path[2]) != null)
         require(valid) { "Not a library folder path: $path" }

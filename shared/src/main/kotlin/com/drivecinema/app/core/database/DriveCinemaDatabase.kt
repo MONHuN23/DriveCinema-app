@@ -8,13 +8,17 @@ import com.drivecinema.app.core.database.dao.MediaDao
 import com.drivecinema.app.core.database.dao.MediaSourceDao
 import com.drivecinema.app.core.database.dao.PlaybackProgressDao
 import com.drivecinema.app.core.database.dao.SyncMetadataDao
+import com.drivecinema.app.core.database.dao.UserListDao
 import com.drivecinema.app.core.database.entity.ImportQueueEntity
+import com.drivecinema.app.core.database.entity.ListItemEntity
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.PendingMatchEntity
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.database.entity.SyncMetadataEntity
+import com.drivecinema.app.core.database.entity.TmdbCollectionEntity
+import com.drivecinema.app.core.database.entity.UserListEntity
 
 @Database(
     entities = [
@@ -24,7 +28,10 @@ import com.drivecinema.app.core.database.entity.SyncMetadataEntity
         SyncMetadataEntity::class,
         MediaSourceEntity::class,
         PendingMatchEntity::class,
-        ImportQueueEntity::class
+        ImportQueueEntity::class,
+        UserListEntity::class,
+        ListItemEntity::class,
+        TmdbCollectionEntity::class
     ],
     version = DriveCinemaDatabase.SCHEMA_VERSION,
     exportSchema = true
@@ -36,6 +43,7 @@ abstract class DriveCinemaDatabase : RoomDatabase() {
     abstract fun mediaSourceDao(): MediaSourceDao
     abstract fun importQueueDao(): ImportQueueDao
     abstract fun deviceSyncDao(): DeviceSyncDao
+    abstract fun userListDao(): UserListDao
 
     /**
      * Platform builders are extension functions on this companion: Android (`getInstance(context)`, with
@@ -45,6 +53,6 @@ abstract class DriveCinemaDatabase : RoomDatabase() {
         const val DATABASE_NAME = "drivecinema.db"
 
         /** The schema version this build reads and writes; bump it together with a new `SchemaStep`. */
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 7
     }
 }

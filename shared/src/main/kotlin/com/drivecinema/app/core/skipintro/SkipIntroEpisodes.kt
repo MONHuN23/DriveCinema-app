@@ -6,7 +6,7 @@ import com.drivecinema.app.core.database.entity.MediaType
 
 /** The show and episode numbers to ask the intro services about; the file length is added once the player knows it. */
 data class SkipIntroEpisode(val tmdbShowId: Int, val season: Int, val episode: Int) {
-    fun request(fileLengthMs: Long) = SkipIntroRequest(tmdbShowId, season, episode, fileLengthMs)
+    fun request(fileLengthMs: Long, wantsOutro: Boolean = false) = SkipIntroRequest(tmdbShowId, season, episode, fileLengthMs, wantsOutro)
 }
 
 /**

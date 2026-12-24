@@ -96,4 +96,16 @@ class ContinueWatchingTest {
         assertEquals("e1", cards.first().id)
         assertEquals(1, cards.count { it.seriesId == "s-dark" })
     }
+
+    @Test
+    fun playOnASeriesGoesOnWhereContinueWatchingWould() = runTest {
+        suspend fun next(vararg rows: WatchHistoryRow) = ContinueWatching.nextEpisode(rows.sortedByDescending { it.lastWatchedAt }, "s-dark", episodes, dark)!!
+
+        assertEquals("Up next · S1E1", ContinueWatching.subtitle(next()))
+        assertEquals("S1E2 · 14 min left", ContinueWatching.subtitle(next(episodeRow(2, at = 1))))
+        assertEquals("e4", next(episodeRow(3, at = 2, completed = true), filmRow("m1", at = 3)).id)
+        // The last one is watched, an earlier one was skipped: that is next; all watched: from the start.
+        assertEquals("e1", next(episodeRow(5, at = 2, completed = true)).id)
+        assertEquals("e1", next(*(1..5).map { episodeRow(it, at = it.toLong(), completed = true) }.toTypedArray()).id)
+    }
 }

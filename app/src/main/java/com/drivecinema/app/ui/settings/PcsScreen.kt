@@ -63,8 +63,7 @@ const val PCS_INTRO =
 
 /** Step 1 of "Add a PC": what to do on the PC, in the desktop app's own words. */
 const val PAIR_ON_THE_PC =
-    "In DriveCinema on the PC: account menu → Share with my devices → turn on Share my local folders → Pair a " +
-        "device. It shows a 6-character code."
+    "In DriveCinema on the PC: Settings → Folders → switch on Stream for a folder → Pair. It has 6 characters."
 
 /** What Remove asks (decision D-P2): what this device loses, and that Drive copies are not touched. */
 const val REMOVE_PC_TEXT =

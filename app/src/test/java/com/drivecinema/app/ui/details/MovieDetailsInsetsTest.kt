@@ -1,5 +1,8 @@
 package com.drivecinema.app.ui.details
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -13,8 +16,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import com.drivecinema.app.core.database.entity.MediaItemEntity
+import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
+import com.drivecinema.app.core.database.entity.SourceKind
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,7 +102,7 @@ class MovieDetailsInsetsTest {
 
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Play Movie")
+        composeTestRule.onNodeWithText("Play")
             .assertIsDisplayed()
             .requestFocus()
             .assertIsFocused()
@@ -107,18 +112,14 @@ class MovieDetailsInsetsTest {
     @Test
     fun movieDetailsShowTheCopyLinesInsteadOfAFixedResolution() {
         val movie = MediaItemEntity(id = "m", type = MediaType.MOVIE, title = "Dune", year = 2021, parentFolderId = "films")
-        val lines = mutableListOf<String>()
-        val state = androidx.compose.runtime.mutableStateOf<List<String>>(emptyList())
+        var copies by mutableStateOf(emptyList<MediaSourceEntity>())
         composeTestRule.setContent {
-            MovieDetailsScreen(movie = movie, progress = null, onPlayClick = {}, onBackClick = {}, infoLines = state.value)
+            MovieDetailsScreen(movie = movie, progress = null, onPlayClick = {}, onBackClick = {}, copies = copies)
         }
-        composeTestRule.onAllNodesWithText("1080p").assertCountEquals(0)
-        composeTestRule.onAllNodesWithTag("movie_info_line").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("1080p", substring = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("movie_copies").assertCountEquals(0)
 
-        lines += "2 h 35 min · 2160p HDR · HEVC · E-AC-3 5.1 · MKV · 8.4 GB · Drive"
-        lines += "MKV · 4.1 GB · This device"
-        state.value = lines.toList()
-        composeTestRule.onAllNodesWithTag("movie_info_line").assertCountEquals(2)
-        composeTestRule.onNodeWithText(lines[0]).assertIsDisplayed()
+        copies = listOf(MediaSourceEntity("drive-dune", "m", SourceKind.DRIVE, widthPx = 3840, heightPx = 2160, videoCodec = "HEVC"))
+        composeTestRule.onNodeWithText("2160p · HEVC", substring = true).assertExists()
     }
 }

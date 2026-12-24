@@ -1,7 +1,8 @@
 package com.drivecinema.desktop.library
 
 import com.drivecinema.app.core.database.dao.MediaDao
-import com.drivecinema.app.core.skipintro.IntroTimes
+import com.drivecinema.app.core.player.NextEpisode
+import com.drivecinema.app.core.skipintro.EpisodeSegments
 import com.drivecinema.app.core.skipintro.SkipIntroEpisodes
 import com.drivecinema.app.core.skipintro.SkipIntroLookup
 
@@ -18,10 +19,10 @@ class DesktopSkipIntro(
 
     fun setEnabled(enabled: Boolean) = settings.setSkipIntroEnabled(enabled)
 
-    /** The intro of catalog item [itemId] for a copy of [lengthMs], or null. */
-    suspend fun find(itemId: String, lengthMs: Long): IntroTimes? {
+    /** The intro, and the credits when an episode follows, of catalog item [itemId] for a copy of [lengthMs]; null when nothing was asked. */
+    suspend fun find(itemId: String, lengthMs: Long): EpisodeSegments? {
         if (!isEnabled()) return null
         val episode = SkipIntroEpisodes.forItem(mediaDao, itemId) ?: return null
-        return lookup.find(episode.request(lengthMs))
+        return lookup.findSegments(episode.request(lengthMs, wantsOutro = NextEpisode.find(mediaDao, itemId) != null))
     }
 }

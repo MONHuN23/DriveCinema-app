@@ -28,9 +28,9 @@ class EpisodeRowWatchStateTest {
                 onClick = {}
             )
         }
-        // L.5: one marker (the check on the thumbnail), no "Watched" text line as well.
-        composeTestRule.onNodeWithContentDescription("Watched").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Watched").assertDoesNotExist()
+        // L.5: it is said once (the check beside it is a picture only).
+        composeTestRule.onNodeWithText("Watched").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Watched").assertDoesNotExist()
     }
 
     @Test
@@ -55,7 +55,7 @@ class EpisodeRowWatchStateTest {
                 onClick = {}
             )
         }
-        composeTestRule.onNodeWithContentDescription("Watched").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Watched").assertDoesNotExist()
         composeTestRule.onNodeWithText("min left", substring = true).assertDoesNotExist()
     }
 }

@@ -1,10 +1,14 @@
 package com.drivecinema.app.ui.tv.home
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -12,6 +16,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,7 +50,7 @@ class TvAmbientBackdropUiTest {
                 TvAmbientBackdrop(
                     state = state,
                     height = 450.dp,
-                    topScrimColor = Color(0x550C0D10),
+                    scrim = TvBackdropScrim.Home,
                     label = "test_backdrop"
                 )
                 Row {
@@ -131,5 +138,31 @@ class TvAmbientBackdropUiTest {
         composeTestRule.mainClock.advanceTimeBy(1_000)
 
         assertEquals(listOf(null, "/backdrop2.jpg", "/backdrop4.jpg"), shown)
+    }
+
+    /** IMP-004: the next backdrop fades in over the one before, which stays until then and is let go after. */
+    @Test
+    fun theOldBackdropStaysUnderTheNewOneUntilItHasFadedIn() {
+        val layers = TvBackdropLayers("test")
+        val first = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val second = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).asImageBitmap()
+        var image by mutableStateOf(first)
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent { LaunchedEffect(image) { layers.show(image) } }
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        assertSame(first, layers.current)
+        assertNull(layers.previous)
+        assertEquals(1f, layers.currentAlpha)
+
+        image = second
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(TvAmbientBackdropDefaults.CrossfadeMillis / 2L)
+        assertSame(first, layers.previous)
+        assertSame(second, layers.current)
+        assertTrue("half way: ${layers.currentAlpha}", layers.currentAlpha > 0f && layers.currentAlpha < 1f)
+
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        assertEquals(1f, layers.currentAlpha)
+        assertNull(layers.previous)
     }
 }

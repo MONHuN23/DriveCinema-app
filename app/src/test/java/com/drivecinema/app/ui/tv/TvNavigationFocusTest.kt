@@ -1,13 +1,14 @@
 package com.drivecinema.app.ui.tv
 
+import com.drivecinema.app.core.browse.TitleKeys
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToKeyAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
@@ -15,12 +16,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.test.performTextInput
+import com.drivecinema.app.core.browse.TitleRow
 import com.drivecinema.app.ui.navigation.AppNavigator
 import com.drivecinema.app.ui.navigation.GridKind
 import com.drivecinema.app.ui.navigation.NavTestLibrary
 import com.drivecinema.app.ui.navigation.Screen
-import com.drivecinema.app.ui.search.SearchViewModel
 import com.drivecinema.app.ui.design.DcTokens
 import com.drivecinema.app.ui.tv.home.TvPosterCardDefaults
 import org.junit.Assert.assertEquals
@@ -42,10 +42,9 @@ class TvNavigationFocusTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private val searchViewModel = SearchViewModel(NavTestLibrary.mediaDao(), debounceMs = 0L)
 
     private fun show(navigator: AppNavigator, isTv: Boolean = true) {
-        rule.setContent { NavTestLibrary.Screens(navigator, isTv, searchViewModel) }
+        rule.setContent { NavTestLibrary.Screens(navigator, isTv) }
         rule.waitForIdle()
     }
 
@@ -65,7 +64,7 @@ class TvNavigationFocusTest {
     private fun filmsRow(): SemanticsNodeInteraction =
         rule.onAllNodes(hasScrollToKeyAction() and hasAnyDescendant(hasText("Arrival"))).onLast()
 
-    /** UI task ui/tv-browse-naming: Home starts on its first card (it was the Search button), so the spotlight has one. */
+    /** UI task ui/tv-browse-naming: Home starts on its first card (it was the Search button), so a card can open. */
     @Test
     fun aFirstVisitToHomeFocusesTheFirstCard() {
         show(AppNavigator(listOf(Screen.Home)))
@@ -77,7 +76,7 @@ class TvNavigationFocusTest {
     fun backFocusesTheHomeCardThatWasOpened() {
         val navigator = AppNavigator(listOf(Screen.Home))
         show(navigator)
-        filmsRow().performScrollToKey(NavTestLibrary.movie("Up").id)    // the row's last film, off screen at first
+        filmsRow().performScrollToKey(TitleKeys.film(NavTestLibrary.movie("Up").id))    // the row's last film, off screen at first
         rule.waitForIdle()
         // With the remote, OK opens the focused card. (Home starts on its first card since UI task ui/tv-browse-naming,
         // and the row's focusRestorer would bring back that card if "Up" had never been focused.)
@@ -135,15 +134,16 @@ class TvNavigationFocusTest {
     fun backFocusesTheSearchResultThatWasOpened() {
         val navigator = AppNavigator(listOf(Screen.Home, Screen.Search))
         show(navigator)
-        rule.onNode(hasSetTextAction()).assertIsFocused()    // a first visit starts in the text field
-        rule.onNode(hasSetTextAction()).performTextInput("e")
-        rule.waitForIdle()
+        rule.onNodeWithTag("tv_key_A").assertIsFocused()    // a first visit starts on the letters
+        open(rule.onNodeWithTag("tv_key_H"))
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Heat") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
 
         open(card("Heat"))
         pressBack()
 
         assertEquals(Screen.Search, navigator.current)
-        card("Heat").assertIsFocused()
+        rule.waitUntil(5_000) { runCatching { card("Heat").assertIsFocused() }.isSuccess }
+        rule.onNodeWithTag("tv_search_words").assertTextEquals("h")
     }
 
     /** The phone has no focus to restore, so this shows the row's scroll position alone coming back. */
@@ -152,7 +152,8 @@ class TvNavigationFocusTest {
     fun phoneHomeRowKeepsItsScrollAfterDetails() {
         val navigator = AppNavigator(listOf(Screen.Home))
         show(navigator, isTv = false)
-        filmsRow().performScrollToKey(NavTestLibrary.movie("Up").id)
+        rule.onNodeWithTag("mobile_home").performScrollToKey(TitleRow.FILMS)
+        rule.onNodeWithTag("phone_row_films").performScrollToKey(TitleKeys.film(NavTestLibrary.movie("Up").id))
         rule.waitForIdle()
         card("Up").assertIsDisplayed()
 

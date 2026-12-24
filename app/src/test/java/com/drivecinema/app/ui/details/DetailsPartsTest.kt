@@ -1,5 +1,7 @@
 package com.drivecinema.app.ui.details
 
+import com.drivecinema.app.core.browse.ratingText
+import com.drivecinema.app.core.browse.runtimeText
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -29,29 +31,21 @@ class DetailsPartsTest {
     }
 
     @Test
-    fun genresAreTextNotChips() {
-        assertEquals("Drama · Crime · Thriller", genresText("Drama, Crime ,Thriller"))
-        assertNull(genresText(" , "))
-        assertNull(genresText(null))
-    }
-
-    @Test
-    fun theSeriesPlayButtonKeepsTodaysWording() {
-        val episode = EpisodeItem(id = "e", title = "Pilot", season = 1, episode = 1)
-        assertEquals("Play S1E1 • Pilot", playEpisodeLabel(episode))
-        assertEquals("Resume S1E1 • Pilot", playEpisodeLabel(episode.copy(positionMs = 60_000)))
-        assertEquals("Replay S1E1 • Pilot", playEpisodeLabel(episode.copy(isCompleted = true)))
-        assertEquals("Play S2E5", playEpisodeLabel(EpisodeItem(id = "x", season = 2, episode = 5)))
+    fun theSeriesPlayButtonNamesTheEpisodeAndTheTimeLeft() {
+        val episode = EpisodeItem(id = "e", title = "Pilot", season = 1, episode = 1, durationMs = 1_440_000)
+        assertEquals("Play S1E1", playEpisodeLabel(episode))
+        assertEquals("Resume S1E1 · 12 min left", playEpisodeLabel(episode.copy(positionMs = 720_000)))
+        assertEquals("Replay S1E1", playEpisodeLabel(episode.copy(isCompleted = true)))
     }
 
     @Test
     fun theFilmPlayButtonResumesOnlyAfterTenSeconds() {
         fun progress(position: Long, completed: Boolean = false) =
             PlaybackProgressEntity(mediaItemId = "m", positionMs = position, durationMs = 7_200_000, isCompleted = completed)
-        assertEquals("Play Movie" to 0L, moviePlay(null))
-        assertEquals("Play Movie" to 0L, moviePlay(progress(9_000)))
-        assertEquals("Resume from 61:05" to 3_665_000L, moviePlay(progress(3_665_000)))
-        assertEquals("Play Movie" to 0L, moviePlay(progress(3_665_000, completed = true)))
+        assertEquals(0L, resumePosition(null))
+        assertEquals(0L, resumePosition(progress(9_000)))
+        assertEquals(3_665_000L, resumePosition(progress(3_665_000)))
+        assertEquals(0L, resumePosition(progress(3_665_000, completed = true)))
     }
 
     @Test

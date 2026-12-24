@@ -91,8 +91,7 @@ class SyncPerfLogTest {
         val gateway = com.drivecinema.app.core.network.GoogleDriveGateway(baseUrl = drive)
         val engine = DriveLibrarySyncEngine(
             FolderQueueCrawler(baseUrl = drive), db.mediaDao(), db.syncMetadataDao(),
-            tmdbClient = TmdbClient(apiKey = "test-key", baseUrl = server.url("/3").toString().removeSuffix("/")),
-            baseUrl = drive
+            tmdbClient = TmdbClient(apiKey = "test-key", baseUrl = server.url("/3").toString().removeSuffix("/"))
         )
         LibraryRefresher(
             validateFolder = { root, token -> gateway.validateStreamingFolder(root, token) },

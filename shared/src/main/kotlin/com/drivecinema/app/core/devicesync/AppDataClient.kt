@@ -41,7 +41,7 @@ class AppDataClient(
         do {
             val url = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("spaces", APP_FOLDER)
-                .addQueryParameter("q", "name contains '${SyncFile.FILE_PREFIX}' and trashed = false")
+                .addQueryParameter("q", "(name contains '${SyncFile.FILE_PREFIX}' or name contains '${ListSyncFile.FILE_PREFIX}' or name contains '${FolderWishFile.FILE_PREFIX}') and trashed = false")
                 .addQueryParameter("fields", "nextPageToken,files(id,name,modifiedTime)")
                 .addQueryParameter("pageSize", "100")
                 .apply { pageToken?.let { addQueryParameter("pageToken", it) } }

@@ -38,13 +38,22 @@ class PlaybackProgressTrackerTest {
             return database[mediaItemId]
         }
 
-        override fun getProgressFlow(mediaItemId: String): Flow<PlaybackProgressEntity?> {
-            return flowOf(database[mediaItemId])
-        }
+        override suspend fun isWatched(sourceKey: String): Boolean? = database[sourceKey]?.isCompleted
+    }
 
-        override suspend fun clearProgress(mediaItemId: String) {
-            database.remove(mediaItemId)
-        }
+    /** BUG-040. */
+    @Test
+    fun lookingIntoAWatchedEpisodeKeepsItWatched() = runTest {
+        val dao = FakePlaybackProgressDao()
+        val watched = PlaybackProgressEntity("e1", 1_300_000, 1_355_000, isCompleted = true, lastWatchedAt = 1)
+        dao.saveProgress(watched)
+        val tracker = PlaybackProgressTracker(dao)
+
+        tracker.saveSnapshot("e1", PlaybackSnapshot(5_000, 1_355_000, isCompleted = false))
+        assertEquals(watched, dao.database["e1"])
+
+        tracker.saveSnapshot("e1", PlaybackSnapshot(PlaybackProgressRules.REWATCH_AFTER_MS, 1_355_000, isCompleted = false))
+        assertFalse(dao.database.getValue("e1").isCompleted)
     }
 
     private fun createThreadGuardedPlayer(

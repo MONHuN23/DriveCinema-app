@@ -2,6 +2,7 @@ package com.drivecinema.desktop.player
 
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.MediaItemEntity
+import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SourceKind
@@ -67,6 +68,28 @@ class ProgressRecorderTest {
 
         recorder.record(605_000, 1_440_000)
         assertTrue(db.playbackProgressDao().getProgress("drive-1")!!.isCompleted)
+    }
+
+    /** BUG-040: opening a watched film for a moment took its mark away; from its other copy too. */
+    @Test
+    fun lookingIntoAWatchedFilmKeepsItWatched() = runBlocking {
+        val dao = db.playbackProgressDao()
+        db.mediaSourceDao().insertSourcesIfAbsent(listOf(
+            MediaSourceEntity("drive-1", "drive-1", SourceKind.DRIVE), MediaSourceEntity("file:///film.mkv", "drive-1", SourceKind.LOCAL)
+        ))
+        ProgressRecorder(dao, "drive-1", clock = { 1L }).recordFinished(7_200_000)
+        suspend fun latest() = db.mediaSourceDao().getLatestProgressForItem("drive-1")!!
+
+        ProgressRecorder(dao, "drive-1").record(5_000, 7_200_000)
+        val other = ProgressRecorder(dao, "file:///film.mkv")
+        other.record(60_000, 7_200_000)
+        assertTrue(latest().isCompleted)
+        assertEquals("its place in Continue Watching stays too", 1L, latest().lastWatchedAt)
+
+        other.record(150_000, 7_200_000)
+        assertFalse("being watched again", latest().isCompleted)
+        other.record(100_000, 7_200_000)
+        assertEquals("then every position is kept", 100_000L, latest().positionMs)
     }
 
     @Test

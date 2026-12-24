@@ -148,7 +148,7 @@ class PlaybackProgressTracker(
      * Persists the captured snapshot to the Room SQLite database strictly on [ioDispatcher].
      */
     suspend fun saveSnapshot(mediaItemId: String, snapshot: PlaybackSnapshot) = withContext(ioDispatcher) {
-        progressDao.saveProgress(
+        progressDao.savePlayed(
             PlaybackProgressEntity(
                 mediaItemId = mediaItemId,
                 positionMs = snapshot.positionMs,

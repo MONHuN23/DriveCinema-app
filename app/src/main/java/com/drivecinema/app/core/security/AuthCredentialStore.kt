@@ -159,9 +159,4 @@ class AuthCredentialStore(
             credentialsFile.delete()
         }
     }
-
-    @Synchronized
-    fun clearCredentials() {
-        clear()
-    }
 }

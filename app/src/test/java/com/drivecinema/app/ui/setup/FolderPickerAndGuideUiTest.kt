@@ -4,26 +4,27 @@ import com.drivecinema.app.core.model.FolderPickerSections
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import com.drivecinema.app.theme.DriveCinemaTheme
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasScrollToNodeAction
 import com.drivecinema.app.core.model.DriveFolder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.requestFocus
+import com.drivecinema.app.core.network.FolderValidationResult
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class FolderPickerAndGuideUiTest {
 
     @get:Rule
@@ -47,31 +48,20 @@ class FolderPickerAndGuideUiTest {
 
     @Test
     fun pickerLabelsOwnAndSharedFoldersWithoutRawIds() {
-        var selected: DriveFolder? = null
         composeTestRule.setContent {
             FolderPickerScreen(
                 folders = folders,
                 isLoading = false,
                 isValidating = false,
-                onFolderSelected = { selected = it },
+                onFolderSelected = {},
                 onRefreshClick = {},
                 onSignOutClick = {}
             )
         }
 
-        val list = composeTestRule.onNode(hasScrollToNodeAction())
-        composeTestRule.onNodeWithText("YOUR DRIVE").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Your Drive").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("ID:", substring = true).assertCountEquals(0)
-        // The phone folds "Shared with you" away while there are folders of your own; one tap opens it.
-        list.performScrollToNode(hasText("Shared with you"))
-        composeTestRule.onAllNodesWithText("Shared by Janos").assertCountEquals(0)
-        composeTestRule.onNodeWithText("Shared with you").performClick()
-        list.performScrollToNode(hasText("Shared by Janos"))
-        composeTestRule.onNodeWithText("Shared by Janos").assertIsDisplayed()
-        assertTrue(FolderPickerSections.from(folders).let { s -> (s.mine + s.shared).count { FolderPickerSections.isRecommended(it) } } == 2)
-
-        composeTestRule.onNodeWithText("Shared by Janos").performClick()
-        assertEquals("s1", selected?.id)
+        composeTestRule.onNodeWithText("Shared by Janos", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -96,28 +86,41 @@ class FolderPickerAndGuideUiTest {
         assertEquals(2, guideOpened)
     }
 
-    /** The TV keeps its own picker: the action row above the list, the remote starting on the first folder. */
+    /** The TV: the actions beside the title, the remote starting on the first folder, whose inside shows (FEAT-012). */
     @Test
-    fun theTvKeepsItsActionRowAndStartsOnTheFirstFolder() {
+    @Config(sdk = [34], qualifiers = "w960dp-h540dp")
+    fun theTvStartsOnTheFirstFolderAndOkUsesTheFocusedOne() {
         var guideOpened = 0
+        val used = mutableListOf<String>()
         composeTestRule.setContent {
             DriveCinemaTheme(isTv = true) {
                 FolderPickerScreen(
                     folders = folders,
                     isLoading = false,
                     isValidating = false,
-                    onFolderSelected = {},
+                    onFolderSelected = { used += it.id },
                     onRefreshClick = {},
                     onSignOutClick = {},
-                    onOpenGuideClick = { guideOpened++ }
+                    onOpenGuideClick = { guideOpened++ },
+                    lookInside = { if (it.id == "m1") FolderValidationResult.Valid("f", null) else null }
                 )
             }
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onAllNodesWithContentDescription("More options").assertCountEquals(0)
-        composeTestRule.onNodeWithText("Sign Out").assertExists()
-        composeTestRule.onNodeWithText("? Setup guide").performClick()
+        val rows = composeTestRule.onAllNodes(hasClickAction() and hasText("Streaming"))
+        rows[0].assertIsFocused()
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        composeTestRule.onNodeWithText("Films folder found").assertIsDisplayed()
+
+        composeTestRule.onNode(hasClickAction() and hasText("Old Movies")).requestFocus()
+        composeTestRule.mainClock.advanceTimeBy(1_000)
+        composeTestRule.onNodeWithText("Films folder found").assertDoesNotExist()
+        composeTestRule.onNode(hasClickAction() and hasText("Old Movies")).performClick()
+        assertEquals(listOf("m2"), used)
+
+        composeTestRule.onNodeWithText("Sign out").assertExists()
+        composeTestRule.onNodeWithText("Setup guide").performClick()
         assertEquals(1, guideOpened)
     }
 

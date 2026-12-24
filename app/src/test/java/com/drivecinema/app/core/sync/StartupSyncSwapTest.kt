@@ -67,8 +67,7 @@ class StartupSyncSwapTest {
         syncEngine = DriveLibrarySyncEngine(
             crawler = FolderQueueCrawler(baseUrl = baseUrl),
             mediaDao = db.mediaDao(),
-            syncMetadataDao = db.syncMetadataDao(),
-            baseUrl = baseUrl
+            syncMetadataDao = db.syncMetadataDao()
         )
     }
 

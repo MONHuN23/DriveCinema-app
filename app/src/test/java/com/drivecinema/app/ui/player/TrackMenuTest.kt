@@ -2,6 +2,8 @@ package com.drivecinema.app.ui.player
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
@@ -24,6 +26,8 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import com.drivecinema.app.core.player.TrackLabels
+import com.drivecinema.app.theme.DcFormFactor
+import com.drivecinema.app.theme.LocalDcFormFactor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -37,8 +41,8 @@ import com.drivecinema.app.ui.design.assertFocusFitsVertically
 import com.drivecinema.app.ui.design.DcTokens
 
 /**
- * Task P.8: the player's audio and subtitle panels (TV at 960×540 dp): one check, on the track that plays; the
- * remote starts on it; OK picks and closes; Back closes and gives the focus back to the button; under half the width.
+ * Task P.8, FEAT-009: the player's audio and subtitle menus (TV at 960×540 dp): one check, on the track that plays; the
+ * remote starts on it; OK picks and closes; Back closes and gives the focus back to the button.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w960dp-h540dp")
@@ -73,9 +77,13 @@ class TrackMenuTest {
         )
     )
 
+    private fun show(isTv: Boolean = true, content: @Composable () -> Unit) = rule.setContent {
+        CompositionLocalProvider(LocalDcFormFactor provides if (isTv) DcFormFactor.Tv else DcFormFactor.Phone, content = content)
+    }
+
     @Test
     fun audioPanelChecksOnlyThePlayingTrack() {
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = true, onTrackSelected = {}, onClose = {}) }
+        show { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = {}) }
 
         rule.onAllNodesWithContentDescription("Selected").assertCountEquals(1)
         rule.onNodeWithTag("track_choice_1").assertIsSelected()
@@ -83,7 +91,7 @@ class TrackMenuTest {
 
     @Test
     fun audioRowsShowTheLanguageThenTheFormat() {
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = true, onTrackSelected = {}, onClose = {}) }
+        show { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = {}) }
 
         rule.onNodeWithText("Hungarian · Magyar").assertExists()
         rule.onNodeWithText("AC-3 (Dolby Digital) · Stereo").assertExists()
@@ -93,7 +101,7 @@ class TrackMenuTest {
 
     @Test
     fun tvRemoteStartsOnThePlayingTrack() {
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = true, onTrackSelected = {}, onClose = {}) }
+        show { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = {}) }
         rule.waitForIdle()
 
         rule.onNodeWithTag("track_choice_1").assertIsFocused()
@@ -101,7 +109,7 @@ class TrackMenuTest {
 
     @Test
     fun phoneDoesNotFocusARow() {
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = false, onTrackSelected = {}, onClose = {}) }
+        show(isTv = false) { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = {}) }
         rule.waitForIdle()
 
         rule.onNodeWithTag("track_choice_0").assertIsNotFocused()
@@ -112,7 +120,7 @@ class TrackMenuTest {
     fun choosingATrackSelectsItAndCloses() {
         var chosen: AudioTrackInfo? = null
         var closed = 0
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = true, onTrackSelected = { chosen = it }, onClose = { closed++ }) }
+        show { AudioMenu(mkvAudio, onTrackSelected = { chosen = it }, onClose = { closed++ }) }
 
         rule.onNodeWithTag("track_choice_0").performClick()
 
@@ -123,9 +131,9 @@ class TrackMenuTest {
     @Test
     fun aTapOnTheScrimCloses() {
         var closed = 0
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = false, onTrackSelected = {}, onClose = { closed++ }) }
+        show(isTv = false) { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = { closed++ }) }
 
-        rule.onNodeWithTag("track_panel_scrim").performClick() // the middle of the screen, left of the panel
+        rule.onNodeWithTag("player_menu_scrim").performClick() // the middle of the screen, left of the panel
 
         assertEquals(1, closed)
     }
@@ -135,25 +143,26 @@ class TrackMenuTest {
         val audio = AudioTrackHelper.extractAudioTracks(
             Tracks(listOf(audioGroup("en", 6, selected = true), audioGroup("de", 8, selected = false, supported = false)))
         )
-        rule.setContent { AudioTrackPanel(audio, isTv = true, onTrackSelected = {}, onClose = {}) }
+        show { AudioMenu(audio, onTrackSelected = {}, onClose = {}) }
 
         rule.onNodeWithTag("track_choice_1").assertIsNotEnabled()
         rule.onNodeWithText("AC-3 (Dolby Digital) · 7.1 · ${TrackChoices.UNSUPPORTED}").assertExists()
     }
 
     @Test
-    fun panelCoversLessThanHalfTheTvScreen() {
-        rule.setContent { AudioTrackPanel(mkvAudio, isTv = true, onTrackSelected = {}, onClose = {}) }
+    fun theMenuSitsAboveTheTvsButtonRow() {
+        show { AudioMenu(mkvAudio, onTrackSelected = {}, onClose = {}) }
         rule.waitForIdle()
 
-        val panel = rule.onNodeWithTag("track_panel", useUnmergedTree = true).getBoundsInRoot()
-        assertTrue("panel ${panel.right - panel.left} wide", panel.right - panel.left < 480.dp)
-        assertEquals(960.dp, panel.right)
+        val menu = rule.onNodeWithTag("player_menu", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue("menu ${menu.right - menu.left} wide", menu.right - menu.left < 480.dp)
+        assertEquals("in line with the buttons' right end", 912.dp, menu.right)
+        assertTrue("clear of the 60 dp row, 40 dp up", menu.bottom <= 440.dp)
     }
 
     @Test
     fun subtitlesStartWithOffAndCheckTheShownTrack() {
-        rule.setContent { SubtitleTrackPanel(subtitles, isOff = false, isTv = true, onTrackSelected = {}, onOff = {}, onClose = {}) }
+        show { SubtitleMenu(subtitles, isOff = false, onTrackSelected = {}, onOff = {}, onClose = {}) }
         rule.waitForIdle()
 
         rule.onNodeWithTag("track_choice_0").assertExists()
@@ -166,7 +175,7 @@ class TrackMenuTest {
     fun offIsCheckedAndChosenWhileSubtitlesAreOff() {
         var off = 0
         var chosen: SubtitleTrackInfo? = null
-        rule.setContent { SubtitleTrackPanel(subtitles, isOff = true, isTv = true, onTrackSelected = { chosen = it }, onOff = { off++ }, onClose = {}) }
+        show { SubtitleMenu(subtitles, isOff = true, onTrackSelected = { chosen = it }, onOff = { off++ }, onClose = {}) }
         rule.waitForIdle()
 
         rule.onAllNodesWithContentDescription("Selected").assertCountEquals(1)
@@ -188,19 +197,25 @@ class TrackMenuTest {
                 false, IntArray(12) { C.FORMAT_HANDLED }, BooleanArray(12)
             )))
         )
-        rule.setContent { SubtitleTrackPanel(many, isOff = true, isTv = true, onTrackSelected = {}, onOff = {}, onClose = {}) }
+        show { SubtitleMenu(many, isOff = true, onTrackSelected = {}, onOff = {}, onClose = {}) }
         rule.waitForIdle()
 
         for (index in (0..12) + (11 downTo 0)) {
             rule.onNodeWithTag("track_choice_$index").requestFocus()
             rule.waitForIdle()
             rule.onNodeWithTag("track_choice_$index")
-                .assertFocusFitsVertically(rule.onNodeWithTag("track_panel_list", useUnmergedTree = true), scale = DcTokens.Focus.ROW_SCALE, what = "row $index")
+                .assertFocusFitsVertically(rule.onNodeWithTag("player_menu", useUnmergedTree = true), scale = DcTokens.Focus.ROW_SCALE, what = "row $index")
         }
     }
 
     /** The player view with a fake player whose file has the two MKV audio tracks. */
-    private class FakePlayer(private val tracks: Tracks) : SimpleBasePlayer(Looper.getMainLooper()) {
+    private class FakePlayer(tracks: Tracks) : SimpleBasePlayer(Looper.getMainLooper()) {
+        var tracks = tracks
+            set(value) {
+                field = value
+                invalidateState()
+            }
+
         override fun getState(): State = State.Builder()
             // No video surface: the test has no picture to show.
             .setAvailableCommands(
@@ -214,23 +229,58 @@ class TrackMenuTest {
     }
 
     @Test
-    fun backClosesThePanelAndTheAudioButtonGetsTheFocus() {
-        val panel = mutableStateOf<TrackPanelKind?>(null)
+    fun backClosesTheMenuAndItsButtonGetsTheFocus() {
+        val menu = mutableStateOf<PlayerMenuKind?>(null)
         rule.setContent {
-            MinimalPlayerView(player = FakePlayer(mkvTracks), title = "Dune", onBackPressed = {}, isTv = true, trackPanel = panel)
+            MinimalPlayerView(player = FakePlayer(mkvTracks), title = "Dune", onBackPressed = {}, onOpenPage = {}, isTv = true, openMenu = menu)
         }
 
-        rule.onNodeWithTag("player_audio_button").performClick()
-        rule.waitForIdle()
-        assertEquals(TrackPanelKind.AUDIO, panel.value)
-        rule.onAllNodesWithTag("playback_overlay_container").assertCountEquals(0)
-        rule.onNodeWithTag("track_choice_1").assertIsFocused()
+        for ((kind, button, first) in listOf(
+            Triple(PlayerMenuKind.AUDIO, "player_audio_button", "track_choice_1"),
+            Triple(PlayerMenuKind.DETAILS, "player_details_button", "player_open_page_button")
+        )) {
+            rule.onNodeWithTag(button).performClick()
+            rule.waitForIdle()
+            assertEquals(kind, menu.value)
+            rule.onNodeWithTag("playback_overlay_container", useUnmergedTree = true).assertExists() // the other controls stay in view
+            rule.onNodeWithTag(first).assertIsFocused()
 
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
+            rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
 
-        assertNull(panel.value)
-        rule.onAllNodesWithTag("track_panel", useUnmergedTree = true).assertCountEquals(0)
-        rule.onNodeWithTag("player_audio_button").assertIsFocused()
+            assertNull(menu.value)
+            rule.onAllNodesWithTag("player_menu", useUnmergedTree = true).assertCountEquals(0)
+            rule.onNodeWithTag(button).assertIsFocused()
+        }
+    }
+
+    @Test
+    fun whileLoadingThePlayerSaysWhatIsStarting() {
+        var available: Boolean? = null
+        rule.setContent {
+            MinimalPlayerView(
+                player = FakePlayer(mkvTracks), title = "Dark - S1E2 Lies", onBackPressed = {}, isTv = true, isLoading = true,
+                onControlsAvailableChange = { available = it }
+            )
+        }
+        rule.onNodeWithTag("player_loading", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Dark · S1 E2").assertExists()
+        rule.onAllNodesWithTag("playback_overlay_container", useUnmergedTree = true).assertCountEquals(0)
+        assertEquals("Back leaves the player", false, available)
+    }
+
+    @Test
+    fun aFileTheDeviceCannotShowGetsTheCardWithFocusOnBack() {
+        val video = Tracks.Group(
+            TrackGroup("v", Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setHeight(2160).build()),
+            false, intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE), booleanArrayOf(false)
+        )
+        val player = FakePlayer(mkvTracks)
+        rule.setContent { MinimalPlayerView(player = player, title = "Dune", onBackPressed = {}, isTv = true) }
+        rule.runOnIdle { player.tracks = Tracks(listOf(video)) }
+        rule.waitForIdle()
+        rule.onNodeWithText("This video can't play here").assertExists()
+        rule.onNodeWithText("Video format (HEVC 2160p) is not supported by this device's decoder.").assertExists()
+        rule.onNodeWithTag("player_error_back_button").assertIsFocused()
     }
 }

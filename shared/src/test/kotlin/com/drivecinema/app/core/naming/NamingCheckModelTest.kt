@@ -163,8 +163,8 @@ class NamingCheckModelTest {
         val mismatch = ready.report.files.single { it is FileResult.SeasonMismatch }
         assertEquals("The folder says season 1, the file says season 2. The folder wins.", NamingTexts.reason(mismatch))
         assertEquals(
-            "Move and rename to: Season 02/Breaking Bad S02E03.mkv",
-            NamingTexts.suggestionLine(ready.suggestionFor(mismatch)!!, mismatch.file)
+            NamingTexts.MOVE_TO to "Season 02/Breaking Bad S02E03.mkv",
+            NamingTexts.newName(ready.suggestionFor(mismatch)!!, mismatch.file)
         )
         val extra = ready.unplaced.single { it.file.name == "Behind the scenes.mkv" }
         assertEquals("No episode number in the name, so the app reads it as episode 1.", NamingTexts.reason(extra))

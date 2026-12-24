@@ -73,7 +73,7 @@ class DeviceSyncTest {
             )
         )
         extra(db)
-        db to DeviceSync(db.deviceSyncDao(), folder, DeviceSyncIdentity(id, "Device $id", "test")) { now }
+        db to DeviceSync(db.deviceSyncDao(), db.userListDao(), folder, DeviceSyncIdentity(id, "Device $id", "test")) { now }
     }
 
     private fun DriveCinemaDatabase.progress(key: String) = runBlocking { playbackProgressDao().getProgress(key) }

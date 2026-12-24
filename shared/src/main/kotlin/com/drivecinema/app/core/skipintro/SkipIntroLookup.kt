@@ -8,12 +8,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** One episode copy to look up: [fileLengthMs] is the length of the file being played. */
-data class SkipIntroRequest(val tmdbShowId: Int, val season: Int, val episode: Int, val fileLengthMs: Long)
+/**
+ * One episode copy to look up: [fileLengthMs] is the length of the file being played. [wantsOutro] when there is a next
+ * episode to offer; without it IntroDB is never asked for the credits' sake.
+ */
+data class SkipIntroRequest(
+    val tmdbShowId: Int,
+    val season: Int,
+    val episode: Int,
+    val fileLengthMs: Long,
+    val wantsOutro: Boolean = false
+)
 
 /**
- * Finds an episode's intro (Milestone O, design: `docs/design/o0-skip-intro.md`). Order: cache, then the show's
- * IMDb ID (TMDB), SkipDB, and IntroDB only when SkipDB has no usable answer. Every failure gives null, which means
+ * Finds an episode's intro and end credits (Milestone O, FEAT-018, design: `docs/design/o0-skip-intro.md`). Order: cache, then the show's
+ * IMDb ID (TMDB), SkipDB, and IntroDB only when SkipDB leaves one of them open; one request each. Every failure gives null, which means
  * "no button"; playback never waits for this. Callers check the user's "Skip Intro" setting before calling, so
  * nothing is sent when it is off.
  */
@@ -38,17 +47,20 @@ class SkipIntroLookup(
         }
     }
 
-    private val inFlight = HashMap<String, CompletableDeferred<IntroTimes?>>()
+    private val inFlight = HashMap<String, CompletableDeferred<EpisodeSegments>>()
 
-    /** The intro to offer for this copy, or null. Two calls for the same copy at once share one lookup. */
-    suspend fun find(request: SkipIntroRequest): IntroTimes? = withContext(Dispatchers.IO) {
+    /** The intro to offer for this copy, or null. */
+    suspend fun find(request: SkipIntroRequest): IntroTimes? = findSegments(request).intro
+
+    /** What to offer for this copy. Two calls for the same copy at once share one lookup. */
+    suspend fun findSegments(request: SkipIntroRequest): EpisodeSegments = withContext(Dispatchers.IO) {
         if (request.tmdbShowId <= 0 || request.season < 1 || request.episode < 1 || request.fileLengthMs <= 0) {
-            return@withContext null
+            return@withContext EpisodeSegments()
         }
         val lengthSeconds = (request.fileLengthMs + 500) / 1000
-        val flightKey = "${request.tmdbShowId}:${request.season}:${request.episode}:$lengthSeconds"
+        val flightKey = "${request.tmdbShowId}:${request.season}:${request.episode}:$lengthSeconds:${request.wantsOutro}"
 
-        val mine = CompletableDeferred<IntroTimes?>()
+        val mine = CompletableDeferred<EpisodeSegments>()
         val running = synchronized(inFlight) { inFlight[flightKey] ?: run { inFlight[flightKey] = mine; null } }
         if (running != null) return@withContext running.await()
         try {
@@ -57,9 +69,9 @@ class SkipIntroLookup(
             throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "skip-intro: error")
-            null
+            EpisodeSegments()
         } finally {
-            mine.complete(null)
+            mine.complete(EpisodeSegments())
             synchronized(inFlight) { inFlight.remove(flightKey) }
         }
     }
@@ -73,23 +85,37 @@ class SkipIntroLookup(
         return imdbId
     }
 
-    private suspend fun lookUp(request: SkipIntroRequest, lengthSeconds: Long): IntroTimes? {
-        val imdbId = imdbId(request.tmdbShowId) ?: return null
+    private suspend fun lookUp(request: SkipIntroRequest, lengthSeconds: Long): EpisodeSegments {
+        val imdbId = imdbId(request.tmdbShowId) ?: return EpisodeSegments()
         val key = SkipIntroCache.episodeKey(imdbId, request.season, request.episode, lengthSeconds)
-        cache.outcome(key)?.let { return (it as? SkipIntroOutcome.Found)?.times }
+        val cachedIntro = cache.outcome(key)
+        val cachedOutro = if (request.wantsOutro) cache.outroOutcome(key) else null
+        if (cachedIntro != null && (cachedOutro != null || !request.wantsOutro)) return segments(cachedIntro, cachedOutro)
 
-        val skipAnswer = ask(IntroSource.SKIPDB) { skipDb.intro(imdbId, request.season, request.episode, lengthSeconds) }
-        val introAnswer = if (introDb != null && SkipIntroRules.needsIntroDb(skipAnswer, request.fileLengthMs)) {
-            ask(IntroSource.INTRODB) { introDb.intro(imdbId, request.season, request.episode) }
+        val length = request.fileLengthMs
+        val skipAnswer = ask(IntroSource.SKIPDB) { skipDb.segments(imdbId, request.season, request.episode, lengthSeconds) }
+        val asksIntroDb = SkipIntroRules.needsIntroDb(skipAnswer?.intro, length) ||
+            (request.wantsOutro && SkipIntroRules.needsIntroDbOutro(skipAnswer, length))
+        val introAnswer = if (introDb != null && asksIntroDb) {
+            ask(IntroSource.INTRODB) { introDb.segments(imdbId, request.season, request.episode) }
         } else {
             null
         }
-        val outcome = SkipIntroRules.decide(skipAnswer, introAnswer, request.fileLengthMs)
+        // One of the two can still be cached: a service that is down now must not take it away.
+        fun SkipIntroOutcome.orCached(cached: SkipIntroOutcome?) =
+            if (this == SkipIntroOutcome.Unknown && (skipAnswer == null || introAnswer == null)) cached ?: this else this
+        val intro = SkipIntroRules.decide(skipAnswer?.intro, introAnswer?.intro, length).orCached(cachedIntro)
+        val outro = if (request.wantsOutro) SkipIntroRules.decideOutro(skipAnswer, introAnswer, length).orCached(cachedOutro) else null
         // Stored only when SkipDB answered, so a SkipDB outage is retried on the next play.
-        if (skipAnswer != null) cache.putOutcome(key, outcome)
-        AppLog.d(TAG, "skip-intro: ${describe(outcome)}")
-        return (outcome as? SkipIntroOutcome.Found)?.times
+        if (skipAnswer != null) cache.putOutcome(key, intro, outro)
+        AppLog.d(TAG, "skip-intro: ${describe(intro)}, credits: ${outro?.let(::describe) ?: "not asked"}")
+        return segments(intro, outro)
     }
+
+    private fun segments(intro: SkipIntroOutcome, outro: SkipIntroOutcome?) = EpisodeSegments(
+        intro = (intro as? SkipIntroOutcome.Found)?.times,
+        outro = (outro as? SkipIntroOutcome.Found)?.times
+    )
 
     /** A service's answer, or null when it failed, is paused after a 429, or just answered 429. */
     private suspend fun <T> ask(source: IntroSource, call: suspend () -> ServiceResult<T>): T? {
@@ -100,7 +126,7 @@ class SkipIntroLookup(
                 cache.pause(source, result.retryAtMs)
                 null
             }
-            ServiceResult.Failed -> null
+            ServiceResult.Refused, ServiceResult.Failed -> null
         }
     }
 

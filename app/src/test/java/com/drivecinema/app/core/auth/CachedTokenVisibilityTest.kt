@@ -1,7 +1,7 @@
 package com.drivecinema.app.core.auth
 
 import com.drivecinema.app.MainActivity
-import com.drivecinema.app.ui.player.PlayerActivity
+import com.drivecinema.app.core.player.AccessTokenProvider
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Modifier
@@ -21,5 +21,5 @@ class CachedTokenVisibilityTest {
     fun mainActivityTokenIsVolatile() = assertVolatile(MainActivity::class.java)
 
     @Test
-    fun playerActivityTokenIsVolatile() = assertVolatile(PlayerActivity::class.java)
+    fun playerTokenIsVolatile() = assertVolatile(AccessTokenProvider::class.java)
 }

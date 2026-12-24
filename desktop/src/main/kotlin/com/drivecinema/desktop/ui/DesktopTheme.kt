@@ -30,6 +30,7 @@ object DesktopColors {
     val AccentContainer = Color(T.BRAND_CONTAINER)
     val FocusRing = Color(T.FOCUS)
     val Success = Color(T.SUCCESS)
+    val SuccessDot = Color(T.SUCCESS_DOT)
     val Warning = Color(T.WARNING)
     val WarningContainer = Color(T.WARNING_CONTAINER)
     val Danger = Color(T.DANGER)
@@ -46,6 +47,14 @@ object DesktopType {
     val body = scale.body.toTextStyle()
     val label = scale.label.toTextStyle()
     val caption = scale.caption.toTextStyle()
+    /** The line under a row's or a section's title (FEAT-011). */
+    val supporting = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+    /** A page's description and the steps to follow. */
+    val lead = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
+    /** The name on a card of its own: a paired PC, the file uploading now. */
+    val cardTitle = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+    /** A panel's own headline: the library folder's name, "Add your first folder". */
+    val sectionTitle = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
 
     private fun DcTokens.TextStyleSpec.toTextStyle() =
         TextStyle(fontSize = sizeSp.sp, lineHeight = lineHeightSp.sp, fontWeight = FontWeight(weight))

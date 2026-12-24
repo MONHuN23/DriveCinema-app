@@ -8,11 +8,11 @@ import com.drivecinema.app.ui.design.DcButton
 import com.drivecinema.app.ui.design.DcButtonKind
 import com.drivecinema.app.ui.icons.AppIcons
 
-/** Milestone D: the phone's "Play on TV" under Play on the details screens (only shown with a linked TV). */
+/** Milestone D: the phone's "Play on TV" under Play on the film and series pages (only shown with a linked TV). */
 @Composable
-fun PlayOnTvButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun PlayOnTvButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     DcButton(
-        label,
+        "Play on TV",
         onClick = onClick,
         kind = DcButtonKind.Secondary,
         icon = AppIcons.Tv,

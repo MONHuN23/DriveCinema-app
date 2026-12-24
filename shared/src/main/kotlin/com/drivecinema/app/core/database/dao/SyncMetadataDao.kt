@@ -14,9 +14,6 @@ interface SyncMetadataDao {
     @Query("SELECT * FROM sync_metadata WHERE key = :key LIMIT 1")
     suspend fun getMetadata(key: String): SyncMetadataEntity?
 
-    @Query("DELETE FROM sync_metadata WHERE key = :key")
-    suspend fun clearMetadata(key: String)
-
     /** Keys starting with [prefix] (plain comparison, so `_` and `%` in it are not wildcards). */
     @Query("SELECT key FROM sync_metadata WHERE substr(key, 1, length(:prefix)) = :prefix")
     suspend fun getKeysWithPrefix(prefix: String): List<String>

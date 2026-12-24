@@ -2,11 +2,20 @@ package com.drivecinema.app.ui.icons
 
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.toPath
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /** Task L.5: Material icons instead of emoji on the phone and TV. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34])
 class AppIconsTest {
 
     @Test
@@ -15,6 +24,16 @@ class AppIconsTest {
             assertTrue("$name has no path commands", addPathNodes(path).size > 2)
         }
         assertTrue((AppIcons.PlayArrow.root[0] as VectorPath).pathData.isNotEmpty())
+    }
+
+    /** BUG-014: Compose goes on from the last point after `z`, so a shape that isn't closed by hand slips off its place. */
+    @Test
+    fun everyIconStaysInsideItsBox() {
+        val outside = MaterialIconPaths.all.filterValues { path ->
+            val box = addPathNodes(path).toPath().getBounds()
+            box.isEmpty || box.left < -.1f || box.top < -.1f || box.right > 24.1f || box.bottom > 24.1f
+        }.keys
+        assertEquals(emptySet<String>(), outside)
     }
 
     /** Emoji are drawn by each phone's or TV's emoji font (and some TVs have none): none may come back. */

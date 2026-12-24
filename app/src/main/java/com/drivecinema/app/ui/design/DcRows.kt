@@ -2,7 +2,6 @@ package com.drivecinema.app.ui.design
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DcTheme
 import com.drivecinema.app.ui.icons.AppIcons
+import com.drivecinema.app.ui.icons.TvLineIcons
 
 /**
  * A list row's colours (design §3.4). Rows inside a [DcGroup] keep a clear [container]; standalone TV rows pass
@@ -100,9 +101,22 @@ fun DcListRow(
 ) {
     val colors = dcRowColors(destructive, container)
     val interactionSource = remember { MutableInteractionSource() }
+    val isTv = DcTheme.formFactor.isTv
+    val rowStyle = when {
+        !isTv -> DcFocusStyle.SolidFill
+        destructive -> DcFocusStyle.ElevatedRowDestructive
+        else -> DcFocusStyle.ElevatedRow
+    }
+    val rowScale = if (isTv) 1.018f else DcTokens.Focus.ROW_SCALE
+    val tint = remember { DcContentTint() }
     val clickModifier = if (onClick != null) {
         Modifier
-            .indication(interactionSource, DcFocusIndication(colors, DcTokens.Radius.CONTROL.dp, DcTokens.Focus.ROW_SCALE))
+            .dcFocusIndication(
+                interactionSource,
+                DcFocusIndication(
+                    colors, DcTokens.Radius.CONTROL.dp, focusedScale = rowScale, contentTint = tint.takeIf { isTv }, style = rowStyle
+                )
+            )
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
     } else {
         Modifier.background(container, RoundedCornerShape(DcTokens.Radius.CONTROL.dp))
@@ -112,7 +126,7 @@ fun DcListRow(
         supporting = supporting,
         icon = icon,
         titleColor = colors.content,
-        iconColor = if (destructive) DcColors.Danger else DcColors.Text2,
+        iconColor = { if (destructive) DcColors.Danger else if (tint.focused) DcColors.Text1 else DcColors.Text2 },
         modifier = modifier.then(clickModifier),
         trailing = trailing
     )
@@ -135,15 +149,24 @@ fun DcSwitchRow(
 ) {
     val colors = dcRowColors(container = container)
     val interactionSource = remember { MutableInteractionSource() }
+    val isTv = DcTheme.formFactor.isTv
+    val rowStyle = if (isTv) DcFocusStyle.ElevatedRow else DcFocusStyle.SolidFill
+    val rowScale = if (isTv) 1.018f else DcTokens.Focus.ROW_SCALE
     val alpha = if (enabled) 1f else DcTokens.DISABLED_ALPHA
+    val tint = remember { DcContentTint() }
     DcRowLayout(
         title = title,
         supporting = supporting,
         icon = icon,
         titleColor = colors.content.copy(alpha = alpha),
-        iconColor = DcColors.Text2.copy(alpha = alpha),
+        iconColor = { (if (tint.focused) DcColors.Text1 else DcColors.Text2).copy(alpha = alpha) },
         modifier = modifier
-            .indication(interactionSource, DcFocusIndication(colors, DcTokens.Radius.CONTROL.dp, DcTokens.Focus.ROW_SCALE))
+            .dcFocusIndication(
+                interactionSource,
+                DcFocusIndication(
+                    colors, DcTokens.Radius.CONTROL.dp, focusedScale = rowScale, contentTint = tint.takeIf { isTv }, style = rowStyle
+                )
+            )
             .toggleable(
                 value = checked,
                 interactionSource = interactionSource,
@@ -178,10 +201,10 @@ fun DcChoiceRow(
         supporting = supporting,
         icon = null,
         titleColor = colors.content.copy(alpha = alpha),
-        iconColor = DcColors.Text1,
+        iconColor = { DcColors.Text1 },
         supportingColor = DcColors.Text2.copy(alpha = alpha),
         modifier = modifier
-            .indication(interactionSource, DcFocusIndication(colors, DcTokens.Radius.CONTROL.dp, DcTokens.Focus.ROW_SCALE))
+            .dcFocusIndication(interactionSource, DcFocusIndication(colors, DcTokens.Radius.CONTROL.dp, DcTokens.Focus.ROW_SCALE))
             .selectable(
                 selected = selected,
                 interactionSource = interactionSource,
@@ -198,13 +221,16 @@ fun DcChoiceRow(
     )
 }
 
+/** Lighter than a focused row's fill, which hid the track of a switch that was off. */
+private val SwitchOffTrack = Color(0xFF4A4E58)
+
 /** The switch's look; the row carries its semantics. Brand red when on. */
 @Composable
 private fun DcSwitchTrack(checked: Boolean) {
     Box(
         modifier = Modifier
             .size(width = 46.dp, height = 28.dp)
-            .background(if (checked) DcColors.Brand else DcColors.Surface3, RoundedCornerShape(14.dp))
+            .background(if (checked) DcColors.Brand else SwitchOffTrack, RoundedCornerShape(14.dp))
             .padding(4.dp)
     ) {
         Box(
@@ -222,7 +248,7 @@ private fun DcRowLayout(
     supporting: String?,
     icon: ImageVector?,
     titleColor: Color,
-    iconColor: Color,
+    iconColor: ColorProducer,
     modifier: Modifier,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     supportingColor: Color = DcColors.Text2,
@@ -234,15 +260,15 @@ private fun DcRowLayout(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = form.rowMinHeight)
-            .padding(horizontal = if (form.isTv) 18.dp else 14.dp, vertical = 10.dp),
+            .padding(horizontal = if (form.isTv) 19.5.dp else 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (form.isTv) 16.dp else 14.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(form.iconSize))
+            DcTintIcon(icon, color = iconColor, modifier = Modifier.size(form.iconSize))
         }
         leading?.invoke()
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (form.isTv) 0.dp else 2.dp)) {
             Text(title, style = type.rowTitle, color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (supporting != null) {
                 Text(supporting, style = type.caption, color = supportingColor)
@@ -251,7 +277,7 @@ private fun DcRowLayout(
         if (trailing != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (form.isTv) 8.dp else 6.dp),
                 content = trailing
             )
         }
@@ -264,5 +290,5 @@ fun RowScope.DcChevron(value: String? = null) {
     if (value != null) {
         Text(value, style = DcTheme.type.caption, color = DcColors.Text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    Icon(AppIcons.ChevronRight, contentDescription = null, tint = DcColors.Text3, modifier = Modifier.size(20.dp))
+    Icon(if (DcTheme.formFactor.isTv) TvLineIcons.ChevronRight else AppIcons.ChevronRight, contentDescription = null, tint = DcColors.Text3, modifier = Modifier.size(20.dp))
 }

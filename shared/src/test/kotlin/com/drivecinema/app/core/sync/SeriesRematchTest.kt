@@ -113,8 +113,7 @@ class SeriesRematchTest {
             crawler = FolderQueueCrawler(baseUrl = base),
             mediaDao = db.mediaDao(),
             syncMetadataDao = db.syncMetadataDao(),
-            tmdbClient = TmdbClient(apiKey = "test-key", baseUrl = tmdb.url("/3").toString().removeSuffix("/")),
-            baseUrl = base
+            tmdbClient = TmdbClient(apiKey = "test-key", baseUrl = tmdb.url("/3").toString().removeSuffix("/"))
         ).executeInitialCrawl("films", "series", "token", "root").getOrThrow()
     }
 

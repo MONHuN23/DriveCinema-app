@@ -1,6 +1,7 @@
 package com.drivecinema.app.ui.setup
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -17,8 +20,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -26,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,301 +40,237 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.drivecinema.app.core.model.DriveFolder
 import com.drivecinema.app.core.model.FolderPickerSections
+import com.drivecinema.app.core.network.FolderValidationResult
 import com.drivecinema.app.theme.DcColors
 import com.drivecinema.app.theme.DcTheme
 import com.drivecinema.app.ui.design.DcBanner
 import com.drivecinema.app.ui.design.DcBannerKind
-import com.drivecinema.app.ui.design.DcButton
-import com.drivecinema.app.ui.design.DcButtonKind
 import com.drivecinema.app.ui.design.DcChevron
-import com.drivecinema.app.ui.design.DcConfirmDialog
-import com.drivecinema.app.ui.design.DcGroup
 import com.drivecinema.app.ui.design.DcGroupDivider
-import com.drivecinema.app.ui.design.DcGroupTitle
 import com.drivecinema.app.ui.design.DcIconButton
-import com.drivecinema.app.ui.design.DcListRow
-import com.drivecinema.app.ui.design.DcStatusChip
-import com.drivecinema.app.ui.design.DcStatusKind
+import com.drivecinema.app.ui.design.DcPill
 import com.drivecinema.app.ui.design.DcTextField
+import com.drivecinema.app.ui.design.DcTokens
 import com.drivecinema.app.ui.icons.AppIcons
-import com.drivecinema.app.ui.settings.SIGN_OUT_QUESTION
-
-/** The phone picker's labels, shared with its tests. */
-object PhoneFolderPickerLabels {
-    const val TITLE = "Choose your library"
-    const val MORE_OPTIONS = "More options"
-    const val REFRESH = "Refresh folders"
-    const val SETUP_GUIDE = "Setup guide"
-    const val SEARCH = "Search folders"
-    const val YOUR_DRIVE = "Your Drive"
-    const val SHARED_WITH_YOU = "Shared with you"
-    const val CURRENT = "Current library"
-    const val RECOMMENDED = "Recommended"
-}
+import com.drivecinema.app.ui.naming.FolderYellow
 
 /**
- * The phone's library picker (UI polish, design Option A): a top bar with Back (only while switching, where Back
- * cancels the switch; at first setup there is nothing to go back to) and an overflow menu for Refresh, the setup
- * guide and Sign out; the user's own folders as a group; "Shared with you" folded away unless it is needed; a search
- * box once there are many folders. Unlike the TV's picker it never takes focus by itself, so no row starts out
- * looking selected.
+ * The phone's library picker (FEAT-012): the recommended folder on a card of its own, the others in groups, and
+ * "Use …" at the bottom for the picked one. Refresh is in the top bar, the setup guide and Sign out in its menu.
  */
 @Composable
-internal fun PhoneFolderPicker(
-    sections: FolderPickerSections,
-    isLoading: Boolean,
-    isValidating: Boolean,
-    errorMessage: String?,
-    currentFolderId: String?,
-    busyMessage: String?,
-    onFolderSelected: (DriveFolder) -> Unit,
-    onRefreshClick: () -> Unit,
-    onSignOutClick: () -> Unit,
-    onCancelClick: (() -> Unit)?,
-    onOpenGuideClick: (() -> Unit)?,
-    modifier: Modifier = Modifier
-) {
+internal fun PhoneFolderPicker(state: FolderPickerState, actions: FolderPickerActions, modifier: Modifier = Modifier) {
     val form = DcTheme.formFactor
     var query by rememberSaveable { mutableStateOf("") }
-    var sharedExpanded by rememberSaveable(sections.mine.isEmpty(), currentFolderId) {
-        mutableStateOf(sections.sharedStartsExpanded(currentFolderId))
-    }
-    var askSignOut by rememberSaveable { mutableStateOf(false) }
+    val sections = state.sections
     val shown = remember(sections, query) { sections.filter(query) }
-    val searching = query.isNotBlank()
+    val recommended = remember(shown) { (shown.mine + shown.shared).filter(FolderPickerSections::isRecommended) }
+    val listState = rememberLazyListState()
+    // The message is at the top of the list, the button that caused it at the bottom of the screen.
+    LaunchedEffect(state.errorMessage) { if (!state.errorMessage.isNullOrEmpty()) listState.scrollToItem(0) }
 
     Column(modifier = modifier.fillMaxSize().background(DcColors.Canvas)) {
-        PickerTopBar(
-            onBack = onCancelClick,
-            onRefresh = onRefreshClick,
-            onOpenGuide = onOpenGuideClick,
-            onSignOut = { askSignOut = true }
-        )
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        PickerTopBar(actions)
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("folder_picker_list"),
                 contentPadding = PaddingValues(start = form.sideMargin, end = form.sideMargin, top = 4.dp, bottom = 28.dp)
             ) {
-                item(key = "intro") {
-                    Text(
-                        "Pick the Drive folder that holds your Films and Series folders.",
-                        style = DcTheme.type.body,
-                        color = DcColors.Text2
-                    )
-                }
-                if (!errorMessage.isNullOrEmpty()) {
-                    item(key = "error") { DcBanner(errorMessage, kind = DcBannerKind.Error, modifier = Modifier.padding(top = 16.dp)) }
+                item(key = "intro") { Text(FolderPickerTexts.INTRO, style = DcTheme.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp), color = DcColors.Text2) }
+                if (!state.errorMessage.isNullOrEmpty()) {
+                    item(key = "error") { DcBanner(state.errorMessage, kind = DcBannerKind.Error, modifier = Modifier.padding(top = 16.dp)) }
                 }
                 when {
-                    isLoading || isValidating -> item(key = "busy") {
-                        BusyState(
-                            when {
-                                isValidating && busyMessage != null -> busyMessage
-                                isValidating -> "Validating folder structure..."
-                                else -> "Loading Google Drive folders..."
-                            }
-                        )
+                    state.isLoading || (sections.isEmpty && state.busy != null) -> item(key = "busy") {
+                        Box(Modifier.fillMaxWidth().padding(top = 96.dp), contentAlignment = Alignment.Center) { FolderPickerBusy(state.busy.orEmpty()) }
                     }
-
-                    sections.isEmpty -> item(key = "empty") { EmptyState(onRefreshClick, onOpenGuideClick) }
-
+                    sections.isEmpty -> item(key = "empty") { EmptyState(actions) }
                     else -> {
-                        if (sections.total > FolderPickerSections.SEARCH_THRESHOLD) {
-                            item(key = "search") {
-                                DcTextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    label = PhoneFolderPickerLabels.SEARCH,
-                                    imeAction = ImeAction.Search,
-                                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
-                                )
-                            }
+                        item(key = "search") {
+                            DcTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = FolderPickerTexts.SEARCH,
+                                icon = AppIcons.Search,
+                                imeAction = ImeAction.Search,
+                                modifier = Modifier.padding(top = 14.dp)
+                            )
                         }
-                        if (shown.mine.isNotEmpty()) {
-                            item(key = "title_mine") { DcGroupTitle(PhoneFolderPickerLabels.YOUR_DRIVE) }
-                            folderGroup("mine", shown.mine, currentFolderId, onFolderSelected)
-                        }
-                        when {
-                            shown.shared.isEmpty() -> Unit
-                            // A search shows every match; folding them away would hide what was asked for.
-                            searching -> {
-                                item(key = "title_shared") { DcGroupTitle(PhoneFolderPickerLabels.SHARED_WITH_YOU) }
-                                folderGroup("shared", shown.shared, currentFolderId, onFolderSelected)
-                            }
-
-                            else -> {
-                                item(key = "shared_toggle") {
-                                    SharedToggle(
-                                        count = shown.shared.size,
-                                        expanded = sharedExpanded,
-                                        onToggle = { sharedExpanded = !sharedExpanded },
-                                        modifier = Modifier.padding(top = if (shown.mine.isEmpty()) 16.dp else 14.dp)
-                                    )
-                                }
-                                if (sharedExpanded) {
-                                    item(key = "shared_gap") { Spacer(Modifier.height(8.dp)) }
-                                    folderGroup("shared", shown.shared, currentFolderId, onFolderSelected)
-                                }
-                            }
-                        }
-                        if (searching && shown.isEmpty) {
+                        if (shown.isEmpty) {
                             item(key = "no_match") {
-                                Text(
-                                    "No folders match \"${query.trim()}\".",
-                                    style = DcTheme.type.body,
-                                    color = DcColors.Text3,
-                                    modifier = Modifier.padding(top = 24.dp)
-                                )
+                                Text(FolderPickerTexts.noMatch(query), style = DcTheme.type.body, color = DcColors.Text3, modifier = Modifier.padding(top = 24.dp))
                             }
                         }
+                        if (recommended.isNotEmpty()) {
+                            item(key = "title_recommended") { GroupHeading(FolderPickerTexts.RECOMMENDED) }
+                            items(recommended, key = { "recommended_${it.id}" }) { RecommendedCard(it, state) { actions.pick(it) } }
+                        }
+                        group(FolderPickerTexts.YOUR_DRIVE, shown.mine - recommended.toSet(), state, actions)
+                        group(FolderPickerTexts.SHARED_WITH_YOU, shown.shared - recommended.toSet(), state, actions)
                     }
                 }
             }
         }
-    }
-
-    if (askSignOut) {
-        DcConfirmDialog(
-            title = "Sign out?",
-            text = SIGN_OUT_QUESTION,
-            confirmLabel = "Sign out",
-            onConfirm = {
-                askSignOut = false
-                onSignOutClick()
-            },
-            onDismiss = { askSignOut = false }
-        )
-    }
-}
-
-/** One group of folder rows; each row is its own lazy item, so a long shared list stays cheap. */
-private fun LazyListScope.folderGroup(
-    key: String,
-    folders: List<DriveFolder>,
-    currentFolderId: String?,
-    onFolderSelected: (DriveFolder) -> Unit
-) {
-    folders.forEachIndexed { index, folder ->
-        item(key = "${key}_${folder.id}") {
-            val first = index == 0
-            val last = index == folders.lastIndex
-            val shape = RoundedCornerShape(
-                topStart = if (first) 14.dp else 0.dp,
-                topEnd = if (first) 14.dp else 0.dp,
-                bottomStart = if (last) 14.dp else 0.dp,
-                bottomEnd = if (last) 14.dp else 0.dp
-            )
-            Column(Modifier.fillMaxWidth().background(DcColors.Surface1, shape)) {
-                if (!first) DcGroupDivider()
-                FolderRow(folder, isCurrent = folder.id == currentFolderId, onClick = { onFolderSelected(folder) })
-            }
-        }
+        if (!sections.isEmpty && !state.isLoading) UseBar(state, actions)
     }
 }
 
 @Composable
-private fun FolderRow(folder: DriveFolder, isCurrent: Boolean, onClick: () -> Unit) {
-    val supporting = when {
-        isCurrent -> PhoneFolderPickerLabels.CURRENT
-        !folder.ownedByMe -> "Shared by ${folder.ownerName ?: "another account"}"
-        else -> null
-    }
-    DcListRow(
-        folder.name,
-        supporting = supporting,
-        icon = if (folder.ownedByMe) AppIcons.Folder else AppIcons.Group,
-        onClick = onClick,
-        trailing = {
-            when {
-                isCurrent -> Icon(AppIcons.CheckCircle, contentDescription = null, tint = DcColors.Success, modifier = Modifier.size(24.dp))
-                FolderPickerSections.isRecommended(folder) -> {
-                    DcStatusChip(PhoneFolderPickerLabels.RECOMMENDED, kind = DcStatusKind.Brand)
-                    DcChevron()
-                }
-                else -> DcChevron()
-            }
-        }
+private fun GroupHeading(text: String) {
+    Text(
+        text,
+        style = DcTheme.type.title.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+        color = DcColors.Text1,
+        modifier = Modifier.padding(top = 24.dp, bottom = 10.dp).semantics { heading() }
     )
 }
 
+private val cardShape = RoundedCornerShape(DcTokens.Radius.CARD.dp)
+
+/** The picked folder: raised, with a white edge. */
+private fun Modifier.picked(): Modifier = background(DcColors.Surface2, cardShape).border(2.dp, DcColors.Focus, cardShape)
+
 @Composable
-private fun SharedToggle(count: Int, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
-    DcGroup(modifier) {
-        DcListRow(
-            PhoneFolderPickerLabels.SHARED_WITH_YOU,
-            supporting = if (count == 1) "1 folder other people shared with you" else "$count folders other people shared with you",
-            icon = AppIcons.Group,
-            onClick = onToggle,
-            modifier = Modifier.testTag("folder_picker_shared_toggle"),
-            trailing = {
-                Icon(
-                    AppIcons.ExpandMore,
-                    contentDescription = if (expanded) "Hide shared folders" else "Show shared folders",
-                    tint = DcColors.Text3,
-                    modifier = Modifier.size(24.dp).rotate(if (expanded) 180f else 0f)
-                )
+private fun PickedMark() {
+    Icon(AppIcons.CheckCircle, contentDescription = null, tint = DcColors.Text1, modifier = Modifier.size(24.dp))
+}
+
+@Composable
+private fun RecommendedCard(folder: DriveFolder, state: FolderPickerState, onPick: () -> Unit) {
+    val isPicked = folder.id == state.picked?.id
+    val findings = FolderPickerTexts.folders(state.inside[folder.id])
+    Row(
+        Modifier
+            .padding(bottom = 8.dp)
+            .fillMaxWidth()
+            .then(if (isPicked) Modifier.picked() else Modifier.background(DcColors.Surface1, cardShape))
+            .clip(cardShape)
+            .selectable(selected = isPicked, role = Role.RadioButton, onClick = onPick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(AppIcons.Folder, contentDescription = null, tint = FolderYellow, modifier = Modifier.size(36.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(folder.name, style = DcTheme.type.title.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold), color = DcColors.Text1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (findings.isEmpty() || folder.id == state.currentFolderId || !folder.ownedByMe) {
+                state.supporting(folder)?.let { Text(it, style = DcTheme.type.caption, color = DcColors.Text2) }
             }
+            if (findings.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { findings.forEach { FolderFinding(it) } }
+        }
+        if (isPicked) PickedMark()
+    }
+}
+
+/** One group of folders; each row is a lazy item of its own, so a long shared list stays cheap. */
+private fun LazyListScope.group(title: String, folders: List<DriveFolder>, state: FolderPickerState, actions: FolderPickerActions) {
+    if (folders.isEmpty()) return
+    item(key = "title_$title") { GroupHeading(title) }
+    itemsIndexed(folders, key = { _, folder -> folder.id }) { index, folder ->
+        val isPicked = folder.id == state.picked?.id
+        Column(Modifier.background(DcColors.Surface1, groupShape(index, folders.lastIndex))) {
+            if (index > 0) DcGroupDivider(startInset = 56.dp)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .then(if (isPicked) Modifier.picked() else Modifier)
+                    .selectable(selected = isPicked, role = Role.RadioButton) { actions.pick(folder) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(AppIcons.Folder, contentDescription = null, tint = DcColors.Text2, modifier = Modifier.size(24.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(folder.name, style = DcTheme.type.rowTitle, color = DcColors.Text1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    state.supporting(folder)?.let { Text(it, style = DcTheme.type.caption, color = DcColors.Text2) }
+                }
+                if (isPicked) PickedMark() else DcChevron()
+            }
+        }
+    }
+}
+
+/** "Use Streaming", always in reach. */
+@Composable
+private fun UseBar(state: FolderPickerState, actions: FolderPickerActions) {
+    val folder = state.picked
+    val inside = folder?.let { state.inside[it.id] }
+    Column(
+        Modifier.fillMaxWidth().background(DcColors.Surface1).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (state.busy != null) Text(state.busy, style = DcTheme.type.caption, color = DcColors.Text2, modifier = Modifier.padding(bottom = 10.dp))
+        else if (inside is FolderValidationResult.Invalid) Text(FolderPickerTexts.line(inside), style = DcTheme.type.caption, color = DcColors.Text2, modifier = Modifier.padding(bottom = 10.dp))
+        DcPill(
+            if (folder == null) FolderPickerTexts.USE else "Use ${folder.name}",
+            onClick = { folder?.let(actions.use) },
+            white = true,
+            height = 52.dp,
+            enabled = folder != null && inside !is FolderValidationResult.Invalid,
+            loading = state.busy != null,
+            style = DcTheme.type.label.copy(fontSize = 16.sp),
+            modifier = Modifier.widthIn(max = 728.dp).fillMaxWidth().testTag("folder_picker_use")
         )
     }
 }
 
 @Composable
-private fun PickerTopBar(
-    onBack: (() -> Unit)?,
-    onRefresh: () -> Unit,
-    onOpenGuide: (() -> Unit)?,
-    onSignOut: () -> Unit
-) {
+private fun PickerTopBar(actions: FolderPickerActions) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (onBack != null) {
-            DcIconButton(AppIcons.ArrowBack, contentDescription = "Back", onClick = onBack)
+        if (actions.cancel != null) {
+            DcIconButton(AppIcons.ArrowBack, contentDescription = "Back", onClick = actions.cancel)
         } else {
             Spacer(Modifier.width(10.dp))
         }
         Text(
-            PhoneFolderPickerLabels.TITLE,
+            FolderPickerTexts.TITLE,
             style = DcTheme.type.headline,
             color = DcColors.Text1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).semantics { heading() }
         )
+        DcIconButton(AppIcons.Refresh, contentDescription = FolderPickerTexts.REFRESH, onClick = actions.refresh)
         Box {
-            DcIconButton(AppIcons.MoreVert, contentDescription = PhoneFolderPickerLabels.MORE_OPTIONS, onClick = { menuOpen = true })
+            DcIconButton(AppIcons.MoreVert, contentDescription = "More options", onClick = { menuOpen = true })
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 containerColor = DcColors.Surface2,
                 shape = RoundedCornerShape(10.dp)
             ) {
-                MenuItem(PhoneFolderPickerLabels.REFRESH, AppIcons.Refresh) {
-                    menuOpen = false
-                    onRefresh()
-                }
-                if (onOpenGuide != null) {
-                    MenuItem(PhoneFolderPickerLabels.SETUP_GUIDE, AppIcons.HelpOutline) {
+                if (actions.openGuide != null) {
+                    MenuItem(FolderPickerTexts.SETUP_GUIDE, AppIcons.HelpOutline) {
                         menuOpen = false
-                        onOpenGuide()
+                        actions.openGuide.invoke()
                     }
+                    HorizontalDivider(color = DcColors.Divider, modifier = Modifier.padding(vertical = 4.dp))
                 }
-                HorizontalDivider(color = DcColors.Divider, modifier = Modifier.padding(vertical = 4.dp))
-                MenuItem("Sign out", AppIcons.Logout, destructive = true) {
+                MenuItem(FolderPickerTexts.SIGN_OUT, AppIcons.Logout, destructive = true) {
                     menuOpen = false
-                    onSignOut()
+                    actions.signOut()
                 }
             }
         }
@@ -350,36 +293,14 @@ private fun MenuItem(text: String, icon: ImageVector, destructive: Boolean = fal
 }
 
 @Composable
-private fun BusyState(message: String) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 96.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        CircularProgressIndicator(color = DcColors.Brand)
-        Spacer(Modifier.height(16.dp))
-        Text(message, style = DcTheme.type.body, color = DcColors.Text2)
-    }
-}
-
-@Composable
-private fun EmptyState(onRefreshClick: () -> Unit, onOpenGuideClick: (() -> Unit)?) {
+private fun EmptyState(actions: FolderPickerActions) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 64.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("No folders found", style = DcTheme.type.title, color = DcColors.Text1)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Create a folder named 'Streaming' in your Google Drive with 'Films' and 'Series' folders inside, or ask " +
-                "the owner of a library to share their folder with this account. Then tap Refresh.",
-            style = DcTheme.type.body,
-            color = DcColors.Text2,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(20.dp))
-        DcButton("Refresh Folders", onClick = onRefreshClick, icon = AppIcons.Refresh)
-        if (onOpenGuideClick != null) {
-            DcButton("How to set up folders", onClick = onOpenGuideClick, kind = DcButtonKind.Tertiary)
-        }
+        Text(NO_FOLDERS_HELP, style = DcTheme.type.body, color = DcColors.Text2, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
+        DcPill(FolderPickerTexts.REFRESH, onClick = actions.refresh, white = true, icon = AppIcons.Refresh)
+        actions.openGuide?.let { DcPill("How to set up folders", onClick = it, bare = true, modifier = Modifier.padding(top = 8.dp)) }
     }
 }

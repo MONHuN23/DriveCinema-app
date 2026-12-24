@@ -11,10 +11,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
-import com.drivecinema.app.ui.search.SearchViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,8 +31,7 @@ class NavHostTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         navigator = AppNavigator.attach(savedStateRegistry, Screen.Home)
-        val search = SearchViewModel(NavTestLibrary.mediaDao(), debounceMs = 0L)
-        setContent { NavTestLibrary.Screens(navigator, isTv = false, searchViewModel = search) }
+        setContent { NavTestLibrary.Screens(navigator, isTv = false) }
     }
 }
 
@@ -90,11 +89,10 @@ class RealActivityNavigationTest {
     @Test
     fun tvSearchResultOpenedWithOkAndClosedWithTheBackKeyReturnsToTheSearch() {
         val navigator = AppNavigator(listOf(Screen.Home))
-        val search = SearchViewModel(NavTestLibrary.mediaDao(), debounceMs = 0L)
-        rule.setContent { NavTestLibrary.Screens(navigator, isTv = true, searchViewModel = search) }
+        rule.setContent { NavTestLibrary.Screens(navigator, isTv = true) }
         rule.onAllNodes(hasText("Search") and hasClickAction()).onFirst().performClick()
-        rule.onNode(hasSetTextAction()).performTextInput("Dun")
-        rule.waitForIdle()
+        "DUN".forEach { rule.onNodeWithTag("tv_key_$it").performClick() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Dune") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodes(hasText("Dune") and hasClickAction()).onFirst().performSemanticsAction(SemanticsActions.RequestFocus)
         rule.waitForIdle()
 

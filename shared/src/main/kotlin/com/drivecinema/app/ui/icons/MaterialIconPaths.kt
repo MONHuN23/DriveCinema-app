@@ -12,7 +12,7 @@ object MaterialIconPaths {
     const val PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z"
     const val REPLAY = "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"
     const val SKIP_NEXT = "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"
-    const val SKIP_PREVIOUS = "M6 6h2v12H6zm3.5 6l8.5 6V6z"
+    const val SKIP_PREVIOUS = "M6 6h2v12H6V6zm3.5 6l8.5 6V6z"
     const val VOLUME_UP =
         "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86" +
         " 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"
@@ -93,6 +93,8 @@ object MaterialIconPaths {
         " 3.6 3.6-1.62 3.6-3.6 3.6z"
     const val SWAP_HORIZ = "M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z"
     const val SMARTPHONE = "M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"
+    const val CLOCK =
+        "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm1-13h-2v6l5 3 1-1.6-4-2.4z"
     const val EDIT =
         "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39" +
         "-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"
@@ -117,6 +119,17 @@ object MaterialIconPaths {
     const val MORE_VERT =
         "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2" +
         " .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
+
+    const val CHEVRON_LEFT = "M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"
+    const val HISTORY =
+        "M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42" +
+            " 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"
+
+    // The list button on a title's page
+    const val BOOKMARK = "M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z"
+    const val BOOKMARK_BORDER = "M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15l-5-2.18L7 18V5h10v13z"
+    /** filter_none: pictures behind each other, for film collections. */
+    const val COLLECTION = "M3 5H1v16c0 1.1.9 2 2 2h16v-2H3V5zm18-4H7c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 16H7V3h14v14z"
 
     /** Name → path, for the tests that check every path parses. */
     val all: Map<String, String> = mapOf(
@@ -163,6 +176,7 @@ object MaterialIconPaths {
         "SwapHoriz" to SWAP_HORIZ,
         "Smartphone" to SMARTPHONE,
         "Edit" to EDIT,
+        "Clock" to CLOCK,
         "DeleteOutline" to DELETE_OUTLINE,
         "Lock" to LOCK,
         "Wifi" to WIFI,
@@ -172,6 +186,11 @@ object MaterialIconPaths {
         "Article" to ARTICLE,
         "ContentCopy" to CONTENT_COPY,
         "InsertDriveFile" to INSERT_DRIVE_FILE,
-        "MoreVert" to MORE_VERT
+        "MoreVert" to MORE_VERT,
+        "ChevronLeft" to CHEVRON_LEFT,
+        "History" to HISTORY,
+        "Bookmark" to BOOKMARK,
+        "BookmarkBorder" to BOOKMARK_BORDER,
+        "Collection" to COLLECTION
     )
 }

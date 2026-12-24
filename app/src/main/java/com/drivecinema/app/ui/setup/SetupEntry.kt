@@ -2,8 +2,12 @@ package com.drivecinema.app.ui.setup
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.compose.LifecycleStartEffect
+import com.drivecinema.app.core.local.DuplicateReview
 import com.drivecinema.app.core.model.DriveFolder
+import com.drivecinema.app.core.network.FolderValidationResult
 import com.drivecinema.app.ui.navigation.Screen
 
 /**
@@ -11,7 +15,10 @@ import com.drivecinema.app.ui.navigation.Screen
  * sign-in, folder and duplicate-review flows write it; [SetupEntry] reads it.
  */
 class SetupUiState {
-    val signInOptions = mutableStateOf(SignInOptions.forDevice(isTv = false, playServicesAvailable = true))
+    /** This week's popular posters behind the sign-in; empty offline or without a TMDB key. */
+    val signInPosters = mutableStateOf<List<String>>(emptyList())
+    /** The TV's code while its sign-in screen shows. */
+    val tvPairingCode = mutableStateOf<TvPairingCode?>(null)
     val isAuthLoading = mutableStateOf(false)
     val authErrorMessage = mutableStateOf<String?>(null)
 
@@ -28,13 +35,17 @@ class SetupUiState {
 /** What the sign-in and setup screens ask of the activity. */
 class SetupActions(
     val signIn: () -> Unit,
-    /** TV: shows the PIN for the phone; phone: the "Pair with TV" dialog. */
-    val pair: () -> Unit,
+    /** The TV shows a new code and listens for the phone; [stopPairing] ends it. */
+    val startPairing: () -> Unit,
+    val stopPairing: () -> Unit,
+    val popularPosters: suspend () -> List<String>,
     /** The Help Center's home. */
     val openGuide: () -> Unit,
     /** One Help Center topic (Task P.4): the folder picker's guide link opens "Set up your folders". */
     val openHelpTopic: (id: String) -> Unit,
     val chooseFolder: (DriveFolder) -> Unit,
+    /** What is inside a folder, shown beside it in the picker; null when Drive couldn't say. */
+    val lookInside: suspend (DriveFolder) -> FolderValidationResult?,
     val reloadFolders: () -> Unit,
     val signOut: () -> Unit,
     val cancelLibrarySwitch: () -> Unit,
@@ -49,15 +60,33 @@ class SetupActions(
 @Composable
 fun SetupEntry(screen: Screen, state: SetupUiState, actions: SetupActions, isTv: Boolean) {
     when (screen) {
-        Screen.SignIn -> SignInScreen(
-            isLoading = state.isAuthLoading.value,
-            errorMessage = state.authErrorMessage.value,
-            onSignInClick = actions.signIn,
-            onPairingClick = actions.pair,
-            pairingButtonText = if (isTv) "Pair with Phone" else "Pair with TV",
-            onOpenGuideClick = actions.openGuide,
-            options = state.signInOptions.value
-        )
+        Screen.SignIn -> {
+            LaunchedEffect(Unit) {
+                if (state.signInPosters.value.isEmpty()) state.signInPosters.value = actions.popularPosters()
+            }
+            if (isTv) {
+                // The TV listens only while its code is on the screen.
+                LifecycleStartEffect(Unit) {
+                    actions.startPairing()
+                    onStopOrDispose { actions.stopPairing() }
+                }
+                TvSignInScreen(
+                    code = state.tvPairingCode.value,
+                    onNewCode = actions.startPairing,
+                    onOpenGuideClick = actions.openGuide,
+                    errorMessage = state.authErrorMessage.value,
+                    posters = state.signInPosters.value
+                )
+            } else {
+                PhoneSignInScreen(
+                    isLoading = state.isAuthLoading.value,
+                    onSignInClick = actions.signIn,
+                    onOpenGuideClick = actions.openGuide,
+                    errorMessage = state.authErrorMessage.value,
+                    posters = state.signInPosters.value
+                )
+            }
+        }
 
         Screen.FolderPicker -> {
             val switching = state.isSwitchingLibrary.value
@@ -71,6 +100,7 @@ fun SetupEntry(screen: Screen, state: SetupUiState, actions: SetupActions, isTv:
                 isValidating = state.isFolderValidating.value,
                 errorMessage = state.folderErrorMessage.value,
                 onFolderSelected = actions.chooseFolder,
+                lookInside = actions.lookInside,
                 onRefreshClick = actions.reloadFolders,
                 onSignOutClick = actions.signOut,
                 currentFolderId = if (switching) actions.currentFolderId() else null,

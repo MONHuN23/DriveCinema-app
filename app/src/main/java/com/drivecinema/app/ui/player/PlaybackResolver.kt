@@ -5,6 +5,9 @@ import com.drivecinema.app.core.database.entity.SourceKind
 import com.drivecinema.app.core.host.ConnectionVerdict
 import com.drivecinema.app.core.player.PlaybackSelector
 
+/** Asked of `MainActivity.launchPlayer`: play from the beginning, ignoring the saved resume point (0 means "use it" there). */
+const val START_OVER_POSITION_MS = -1L
+
 sealed interface ResolvedPlayback {
     data class Playable(val source: PlaybackSource, val resumePositionMs: Long) : ResolvedPlayback
     /** Every copy of the title is currently unavailable (e.g. local folder removed, Drive file gone). */

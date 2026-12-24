@@ -6,169 +6,6 @@ import org.junit.Test
 
 class DriveLibrarySyncEngineTest {
     @Test
-    fun testRemovedChangeMarksEntityDeleted() {
-        val change = DriveChange(fileId = "file123", removed = true, trashed = false)
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("folder_films"))
-        assertEquals(SyncAction.MarkDeleted("file123"), action)
-    }
-
-    @Test
-    fun testTrashedChangeMarksEntityDeleted() {
-        val change = DriveChange(fileId = "file123", removed = false, trashed = true)
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("folder_films"))
-        assertEquals(SyncAction.MarkDeleted("file123"), action)
-    }
-
-    @Test
-    fun testFileMovedOutOfLibraryMarksEntityDeleted() {
-        val change = DriveChange(
-            fileId = "file123",
-            removed = false,
-            trashed = false,
-            parents = listOf("outside_folder")
-        )
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("folder_films"))
-        assertEquals(SyncAction.MarkDeleted("file123"), action)
-    }
-
-    @Test
-    fun testVideoFileWithinLibraryUpserts() {
-        val change = DriveChange(
-            fileId = "file123",
-            name = "Inception (2010).mkv",
-            mimeType = "video/x-matroska",
-            removed = false,
-            trashed = false,
-            parents = listOf("folder_films")
-        )
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("folder_films"))
-        assertTrue("Valid video in library must be upserted", action is SyncAction.Upsert)
-        assertEquals("file123", (action as SyncAction.Upsert).change.fileId)
-    }
-
-    @Test
-    fun testNonMediaFileWithinLibraryIsIgnored() {
-        val change = DriveChange(
-            fileId = "file123",
-            name = "notes.txt",
-            mimeType = "text/plain",
-            removed = false,
-            trashed = false,
-            parents = listOf("folder_films")
-        )
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("folder_films"))
-        assertEquals(SyncAction.Ignore, action)
-    }
-
-    @Test
-    fun testSubfolderWithinLibraryUpserts() {
-        val change = DriveChange(
-            fileId = "subfolder_season1",
-            name = "Season 1",
-            mimeType = "application/vnd.google-apps.folder",
-            removed = false,
-            trashed = false,
-            parents = listOf("series_breaking_bad")
-        )
-        val action = DriveLibrarySyncEngine.determineAction(change, parentScope = setOf("series_breaking_bad"))
-        assertTrue("Subfolder within series must be upserted", action is SyncAction.Upsert)
-    }
-
-    @Test
-    fun testSyncIncrementalChangesHandles410ByFallingBackToInitialCrawl() = kotlinx.coroutines.runBlocking {
-        val server = okhttp3.mockwebserver.MockWebServer()
-        server.start()
-
-        // 1. Initial 410 on changes.list
-        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(410).setBody("Gone"))
-
-        // 2. Fallback crawl: Films and Series are listed in one request (Task N.1), and no start-page-token request.
-        server.enqueue(
-            okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
-                """{"files":[{"id":"m1","name":"Matrix.mp4","mimeType":"video/mp4","parents":["f_films"]}]}"""
-            )
-        )
-
-        val fakeMediaDao = object : com.drivecinema.app.core.database.dao.MediaDao {
-            val inserted = mutableListOf<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            val deleted = mutableListOf<String>()
-
-            override suspend fun insertMediaItems(items: List<com.drivecinema.app.core.database.entity.MediaItemEntity>) {
-                inserted.addAll(items)
-            }
-            override suspend fun insertMediaItem(item: com.drivecinema.app.core.database.entity.MediaItemEntity) {
-                inserted.add(item)
-            }
-            override suspend fun insertSeries(series: List<com.drivecinema.app.core.database.entity.SeriesEntity>) {}
-            override suspend fun insertSingleSeries(series: com.drivecinema.app.core.database.entity.SeriesEntity) {}
-            override suspend fun getSeriesById(id: String) = null
-            override fun getSeriesByIdFlow(id: String) = kotlinx.coroutines.flow.emptyFlow<com.drivecinema.app.core.database.entity.SeriesEntity?>()
-            override suspend fun getMediaItemById(id: String) = null
-            override suspend fun getMediaItemsByIds(ids: List<String>) = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun getSeriesByIds(ids: List<String>) = emptyList<com.drivecinema.app.core.database.entity.SeriesEntity>()
-            override fun getAllMoviesFlow() = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
-            override suspend fun getAllMovies() = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun getUnenrichedMovies() = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override fun getAllSeriesFlow() = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.SeriesEntity>>()
-            override fun getEpisodeCountsFlow() = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.dao.SeriesEpisodeCount>>()
-            override suspend fun updateFileInfo(sourceKey: String, sizeBytes: Long?, widthPx: Int?, heightPx: Int?, durationMs: Long?, container: String?) {}
-            override suspend fun getAllSeries() = emptyList<com.drivecinema.app.core.database.entity.SeriesEntity>()
-            override suspend fun getUnenrichedSeries() = emptyList<com.drivecinema.app.core.database.entity.SeriesEntity>()
-            override fun searchMoviesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
-            override fun searchSeriesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.SeriesEntity>>()
-            override fun getEpisodesForSeriesFlow(seriesId: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
-            override suspend fun getEpisodesForSeries(seriesId: String) = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun getItemsInFolder(folderId: String) = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun markDeleted(id: String) { deleted.add(id) }
-            override suspend fun markFolderItemsDeleted(folderId: String) {}
-            override suspend fun markSourcesUnavailable(kind: com.drivecinema.app.core.database.entity.SourceKind) {}
-            override suspend fun insertSourcesIfAbsent(sources: List<com.drivecinema.app.core.database.entity.MediaSourceEntity>) {}
-            override suspend fun markSourcesAvailable(sourceKeys: List<String>, libraryRootId: String?, seenAt: Long) {}
-            override suspend fun getSourcesByKeys(sourceKeys: List<String>) = emptyList<com.drivecinema.app.core.database.entity.MediaSourceEntity>()
-            override suspend fun refreshVisibilityFromSources() {}
-            override fun getContinueWatchingFlow() = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.dao.ContinueWatchingItem>>()
-        }
-
-        var savedToken: String? = "expired_token_123"
-        val fakeSyncMetadataDao = object : com.drivecinema.app.core.database.dao.SyncMetadataDao {
-            override suspend fun setMetadata(metadata: com.drivecinema.app.core.database.entity.SyncMetadataEntity) {
-                savedToken = metadata.syncToken
-            }
-            override suspend fun getMetadata(key: String): com.drivecinema.app.core.database.entity.SyncMetadataEntity? {
-                return com.drivecinema.app.core.database.entity.SyncMetadataEntity(key, savedToken, 0L)
-            }
-            override suspend fun clearMetadata(key: String) {
-                savedToken = null
-            }
-            override suspend fun getKeysWithPrefix(prefix: String) = emptyList<String>()
-            override suspend fun deleteWithPrefixUpTo(prefix: String, timestamp: Long) {}
-        }
-
-        val baseUrl = server.url("/drive/v3").toString().removeSuffix("/")
-        val crawler = FolderQueueCrawler(baseUrl = baseUrl)
-        val engine = DriveLibrarySyncEngine(
-            crawler = crawler,
-            mediaDao = fakeMediaDao,
-            syncMetadataDao = fakeSyncMetadataDao,
-            baseUrl = baseUrl
-        )
-
-        val result = engine.syncIncrementalChanges(
-            accessToken = "token_xyz",
-            filmsFolderId = "f_films",
-            seriesFolderId = "f_series",
-            parentScope = setOf("f_films", "f_series")
-        )
-
-        assertTrue("Fallback must succeed", result.isSuccess)
-        assertEquals("the 410 and one listing; no start-page-token request (N.1)", 2, server.requestCount)
-        assertEquals(1, fakeMediaDao.inserted.size)
-        assertEquals("m1", fakeMediaDao.inserted[0].id)
-
-        server.shutdown()
-    }
-
-    @Test
     fun testInitialCrawlEnrichesMovieAndSeriesWithTmdbMetadata() = kotlinx.coroutines.runBlocking {
         val driveServer = okhttp3.mockwebserver.MockWebServer()
         driveServer.start()
@@ -294,13 +131,17 @@ class DriveLibrarySyncEngineTest {
             override suspend fun updateFileInfo(sourceKey: String, sizeBytes: Long?, widthPx: Int?, heightPx: Int?, durationMs: Long?, container: String?) {}
             override suspend fun getAllSeries() = seriesMap.values.toList()
             override suspend fun getUnenrichedSeries() = seriesMap.values.filter { it.tmdbId == null }
-            override fun searchMoviesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
-            override fun searchSeriesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.SeriesEntity>>()
+            override suspend fun getUndescribedLocalEpisodes() = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
+            override suspend fun getMoviesWithoutDetails() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+            override suspend fun getSeriesWithoutLanguage() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+            override suspend fun setMovieDetails(id: String, tmdbId: Int, language: String?, countries: String?, runtimeSeconds: Int?, releaseDate: String?, collectionId: Int?) {}
+            override fun getCollectionsFlow() = kotlinx.coroutines.flow.flowOf(emptyList<com.drivecinema.app.core.database.entity.TmdbCollectionEntity>())
+            override suspend fun saveCollection(id: Int, name: String, posterPath: String?, backdropPath: String?) {}
+            override suspend fun getCollectionsWithoutOverview(atLeast: Int) = emptyList<Int>()
+            override suspend fun setCollectionOverview(id: Int, overview: String?, now: Long) {}
+            override suspend fun setSeriesOrigin(id: String, tmdbId: Int, language: String?, countries: String?) {}
             override fun getEpisodesForSeriesFlow(seriesId: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
             override suspend fun getEpisodesForSeries(seriesId: String) = items.values.filter { it.seriesId == seriesId && !it.isDeleted }
-            override suspend fun getItemsInFolder(folderId: String) = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun markDeleted(id: String) {}
-            override suspend fun markFolderItemsDeleted(folderId: String) {}
             override suspend fun markSourcesUnavailable(kind: com.drivecinema.app.core.database.entity.SourceKind) {}
             override suspend fun insertSourcesIfAbsent(sources: List<com.drivecinema.app.core.database.entity.MediaSourceEntity>) {}
             override suspend fun markSourcesAvailable(sourceKeys: List<String>, libraryRootId: String?, seenAt: Long) {}
@@ -312,7 +153,6 @@ class DriveLibrarySyncEngineTest {
         val fakeSyncMetadataDao = object : com.drivecinema.app.core.database.dao.SyncMetadataDao {
             override suspend fun setMetadata(metadata: com.drivecinema.app.core.database.entity.SyncMetadataEntity) {}
             override suspend fun getMetadata(key: String) = null
-            override suspend fun clearMetadata(key: String) {}
             override suspend fun getKeysWithPrefix(prefix: String) = emptyList<String>()
             override suspend fun deleteWithPrefixUpTo(prefix: String, timestamp: Long) {}
         }
@@ -330,8 +170,7 @@ class DriveLibrarySyncEngineTest {
             crawler = crawler,
             mediaDao = fakeMediaDao,
             syncMetadataDao = fakeSyncMetadataDao,
-            tmdbClient = tmdbClient,
-            baseUrl = driveBaseUrl
+            tmdbClient = tmdbClient
         )
 
         val result = engine.executeInitialCrawl("f_films", "f_series", "access_token_123")
@@ -506,13 +345,17 @@ class DriveLibrarySyncEngineTest {
             override suspend fun updateFileInfo(sourceKey: String, sizeBytes: Long?, widthPx: Int?, heightPx: Int?, durationMs: Long?, container: String?) {}
             override suspend fun getAllSeries() = seriesMap.values.toList()
             override suspend fun getUnenrichedSeries() = seriesMap.values.filter { it.tmdbId == null }
-            override fun searchMoviesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
-            override fun searchSeriesFlow(query: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.SeriesEntity>>()
+            override suspend fun getUndescribedLocalEpisodes() = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
+            override suspend fun getMoviesWithoutDetails() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+            override suspend fun getSeriesWithoutLanguage() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+            override suspend fun setMovieDetails(id: String, tmdbId: Int, language: String?, countries: String?, runtimeSeconds: Int?, releaseDate: String?, collectionId: Int?) {}
+            override fun getCollectionsFlow() = kotlinx.coroutines.flow.flowOf(emptyList<com.drivecinema.app.core.database.entity.TmdbCollectionEntity>())
+            override suspend fun saveCollection(id: Int, name: String, posterPath: String?, backdropPath: String?) {}
+            override suspend fun getCollectionsWithoutOverview(atLeast: Int) = emptyList<Int>()
+            override suspend fun setCollectionOverview(id: Int, overview: String?, now: Long) {}
+            override suspend fun setSeriesOrigin(id: String, tmdbId: Int, language: String?, countries: String?) {}
             override fun getEpisodesForSeriesFlow(seriesId: String) = kotlinx.coroutines.flow.emptyFlow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>>()
             override suspend fun getEpisodesForSeries(seriesId: String) = itemsMap.values.filter { it.seriesId == seriesId && !it.isDeleted }
-            override suspend fun getItemsInFolder(folderId: String) = emptyList<com.drivecinema.app.core.database.entity.MediaItemEntity>()
-            override suspend fun markDeleted(id: String) {}
-            override suspend fun markFolderItemsDeleted(folderId: String) {}
             override suspend fun markSourcesUnavailable(kind: com.drivecinema.app.core.database.entity.SourceKind) {}
             override suspend fun insertSourcesIfAbsent(sources: List<com.drivecinema.app.core.database.entity.MediaSourceEntity>) {}
             override suspend fun markSourcesAvailable(sourceKeys: List<String>, libraryRootId: String?, seenAt: Long) {}
@@ -524,7 +367,6 @@ class DriveLibrarySyncEngineTest {
         val fakeSyncMetadataDao = object : com.drivecinema.app.core.database.dao.SyncMetadataDao {
             override suspend fun setMetadata(metadata: com.drivecinema.app.core.database.entity.SyncMetadataEntity) {}
             override suspend fun getMetadata(key: String) = null
-            override suspend fun clearMetadata(key: String) {}
             override suspend fun getKeysWithPrefix(prefix: String) = emptyList<String>()
             override suspend fun deleteWithPrefixUpTo(prefix: String, timestamp: Long) {}
         }

@@ -14,10 +14,11 @@ object CrawledCatalogMerge {
 
     /**
      * Movies and series keep their parsed title (enrichment never overwrites it); the year counts as changed
-     * only when the new name has one that differs, since a stored year may have been filled in by TMDB.
+     * only when the new name has one that differs, since a stored year may have been filled in by TMDB. Capitals don't
+     * count: a title that only got them keeps its match.
      */
     private fun sameParsedIdentity(crawledTitle: String, crawledYear: Int?, storedTitle: String, storedYear: Int?) =
-        crawledTitle == storedTitle && (crawledYear == null || crawledYear == storedYear)
+        crawledTitle.equals(storedTitle, ignoreCase = true) && (crawledYear == null || crawledYear == storedYear)
 
     /** Episode titles come from TMDB once enriched, so episodes are identified by series, season and number. */
     private fun sameEpisodeIdentity(crawled: MediaItemEntity, stored: MediaItemEntity) =
@@ -49,7 +50,7 @@ object CrawledCatalogMerge {
     fun mergeItem(crawled: MediaItemEntity, stored: MediaItemEntity?, keepEnrichment: Boolean = true): MediaItemEntity {
         if (stored == null || !keepEnrichment || !isUnchanged(crawled, stored)) return crawled
         return crawled.copy(
-            title = stored.title,
+            title = if (crawled.type == MediaType.EPISODE) stored.title else crawled.title,
             year = stored.year,
             runtimeSeconds = stored.runtimeSeconds,
             tmdbId = stored.tmdbId,
@@ -58,7 +59,12 @@ object CrawledCatalogMerge {
             overview = stored.overview,
             genres = stored.genres,
             voteAverage = stored.voteAverage,
-            voteCount = stored.voteCount
+            voteCount = stored.voteCount,
+            originalLanguage = stored.originalLanguage,
+            originCountry = stored.originCountry,
+            releaseDate = stored.releaseDate,
+            collectionId = stored.collectionId,
+            detailsTmdbId = stored.detailsTmdbId
         )
     }
 
@@ -78,7 +84,9 @@ object CrawledCatalogMerge {
             overview = stored.overview,
             genres = stored.genres,
             voteAverage = stored.voteAverage,
-            voteCount = stored.voteCount
+            voteCount = stored.voteCount,
+            originalLanguage = stored.originalLanguage,
+            originCountry = stored.originCountry
         )
     }
 }

@@ -42,14 +42,15 @@ fun Modifier.dcBleed(horizontal: Dp): Modifier = layout { measurable, constraint
 }
 
 /**
- * Scrolls inside [content] bring a newly focused item into view with [DcFocusRoom] around it, so its scale and ring
- * aren't clipped at the viewport's edge (the default stops with the item flush against it).
+ * Scrolls inside [content] bring a newly focused item into view with [room] around it, so its scale and ring aren't
+ * clipped at the viewport's edge (the default stops with the item flush against it). Items larger than
+ * [DcFocusRoom] covers, like the TV's poster cards, pass their own [room].
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun DcFocusRoomScrolling(content: @Composable () -> Unit) {
+fun DcFocusRoomScrolling(room: Dp = DcFocusRoom, content: @Composable () -> Unit) {
     val density = LocalDensity.current
-    val spec = remember(density) { FocusRoomBringIntoViewSpec(with(density) { DcFocusRoom.toPx() }) }
+    val spec = remember(density, room) { FocusRoomBringIntoViewSpec(with(density) { room.toPx() }) }
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)
 }
 

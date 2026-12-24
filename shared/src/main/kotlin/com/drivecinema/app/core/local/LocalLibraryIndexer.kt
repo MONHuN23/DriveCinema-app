@@ -1,5 +1,6 @@
 package com.drivecinema.app.core.local
 
+import com.drivecinema.app.core.database.CrawledCatalogMerge
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaSourceEntity
@@ -14,7 +15,9 @@ data class LocalIndexResult(
     val videosFound: Int,
     val linkedToExisting: Int,
     val addedAsNew: Int,
-    val possibleDuplicates: Int
+    val possibleDuplicates: Int,
+    /** How many of [videosFound] are films; the others are episodes. */
+    val films: Int = 0
 )
 
 /**
@@ -37,8 +40,11 @@ class LocalLibraryIndexer(
 ) {
     private val dao get() = db.mediaSourceDao()
 
-    /** [kind]: LOCAL for this device's folders, HOST for a paired PC's shared folders (Task I.2); same rules for both. */
-    suspend fun indexFolder(treeUri: String, kind: SourceKind = SourceKind.LOCAL): LocalIndexResult {
+    /**
+     * [kind]: LOCAL for this device's folders, HOST for a paired PC's shared folders (Task I.2); same rules for both.
+     * [keptSeparate]: copies the user said are titles of their own.
+     */
+    suspend fun indexFolder(treeUri: String, kind: SourceKind = SourceKind.LOCAL, keptSeparate: Set<String> = emptySet()): LocalIndexResult {
         val tree = treeUri
         val library = crawler.crawl(treeUri) // throws on any listing failure → nothing changes
         if (library.isEmpty) return LocalIndexResult(0, 0, 0, 0)
@@ -58,6 +64,17 @@ class LocalLibraryIndexer(
             val seriesRows = dao.getAllSeriesRows()
             val visibleSeriesIds = dao.getVisibleSeriesIds().toSet()
 
+            fun filmItem(film: LocalVideo) = localId(film.sourceKey).let { itemId ->
+                MediaItemEntity(
+                    id = itemId,
+                    type = MediaType.MOVIE,
+                    title = film.film.cleanTitle,
+                    year = film.film.year,
+                    driveFileId = itemId,
+                    parentFolderId = tree
+                )
+            }
+
             fun source(video: LocalVideo, itemId: String) = MediaSourceEntity(
                 sourceKey = video.sourceKey,
                 mediaItemId = itemId,
@@ -68,7 +85,7 @@ class LocalLibraryIndexer(
             )
 
             for (film in library.films.filter { it.sourceKey !in known }) {
-                val parsed = com.drivecinema.app.core.metadata.MediaFilenameParser.parseMovie(film.fileName)
+                val parsed = film.film
                 val sameTitle = preferVisible(movies.filter { normalize(it.title) == normalize(parsed.cleanTitle) }) { !it.isDeleted }
                 val candidates = when {
                     parsed.year != null -> sameTitle.filter { it.year == parsed.year }.ifEmpty { sameTitle.filter { it.year == null } }
@@ -79,16 +96,8 @@ class LocalLibraryIndexer(
                     newSources += source(film, candidates[0].id)
                     linked++
                 } else {
-                    val itemId = localId(film.sourceKey)
-                    newItems += MediaItemEntity(
-                        id = itemId,
-                        type = MediaType.MOVIE,
-                        title = parsed.cleanTitle,
-                        year = parsed.year,
-                        driveFileId = itemId,
-                        parentFolderId = tree
-                    )
-                    newSources += source(film, itemId)
+                    newItems += filmItem(film)
+                    newSources += source(film, localId(film.sourceKey))
                     added++
                     if (candidates.isNotEmpty()) {
                         pending += PendingMatchEntity(film.sourceKey, candidates.joinToString(",") { it.id }, now)
@@ -96,6 +105,20 @@ class LocalLibraryIndexer(
                 }
             }
 
+            fun episodeItem(ep: LocalEpisode, seriesId: String) = localId(ep.video.sourceKey).let { itemId ->
+                MediaItemEntity(
+                    id = itemId,
+                    type = MediaType.EPISODE,
+                    title = ep.title ?: "Episode ${ep.episode}",
+                    driveFileId = itemId,
+                    parentFolderId = tree,
+                    seriesId = seriesId,
+                    seasonNumber = ep.season,
+                    episodeNumber = ep.episode
+                )
+            }
+
+            val showsBySource = HashMap<String, Pair<String, LocalShow>>()
             for (show in library.shows) {
                 val matchingSeries = preferVisible(seriesRows.filter {
                     normalize(it.title) == normalize(show.title) && (show.year == null || it.year == null || it.year == show.year)
@@ -105,6 +128,7 @@ class LocalLibraryIndexer(
                 val seriesId = existingSeries?.id ?: localSeriesId(tree, show.folderName).also { id ->
                     newSeries += SeriesEntity(id = id, title = show.title, year = show.year)
                 }
+                show.episodes.forEach { showsBySource[it.video.sourceKey] = seriesId to show }
                 val existingEpisodes = existingSeries?.let { dao.getAllEpisodesOfSeries(it.id) }
                     ?: matchingSeries.flatMap { dao.getAllEpisodesOfSeries(it.id) }
 
@@ -114,18 +138,8 @@ class LocalLibraryIndexer(
                         newSources += source(ep.video, candidates[0].id)
                         linked++
                     } else {
-                        val itemId = localId(ep.video.sourceKey)
-                        newItems += MediaItemEntity(
-                            id = itemId,
-                            type = MediaType.EPISODE,
-                            title = ep.title ?: "Episode ${ep.episode}",
-                            driveFileId = itemId,
-                            parentFolderId = tree,
-                            seriesId = seriesId,
-                            seasonNumber = ep.season,
-                            episodeNumber = ep.episode
-                        )
-                        newSources += source(ep.video, itemId)
+                        newItems += episodeItem(ep, seriesId)
+                        newSources += source(ep.video, localId(ep.video.sourceKey))
                         added++
                         if (candidates.isNotEmpty()) {
                             pending += PendingMatchEntity(ep.video.sourceKey, candidates.joinToString(",") { it.id }, now)
@@ -134,16 +148,63 @@ class LocalLibraryIndexer(
                 }
             }
 
-            // Local-only entries keep up with parser fixes (e.g. "720p VARYG" -> "Episode 1").
-            for (film in library.films.filter { it.sourceKey in known }) {
-                val title = com.drivecinema.app.core.metadata.MediaFilenameParser.parseMovie(film.fileName).cleanTitle
-                if (title.isNotEmpty()) dao.updateTitle(localId(film.sourceKey), title)
+            // Local-only entries keep up with parser fixes (e.g. "720p VARYG" -> "Episode 1"). A film that reads as
+            // another title or year, e.g. now from its folder, is matched again, as on Drive.
+            val knownFilms = library.films.filter { it.sourceKey in known && it.film.cleanTitle.isNotEmpty() }
+            val storedFilms = knownFilms.map { localId(it.sourceKey) }.chunked(500).flatMap { dao.getItemsByIds(it) }.associateBy { it.id }
+            for (film in knownFilms) {
+                val stored = storedFilms[localId(film.sourceKey)] ?: continue
+                if (stored.type != MediaType.MOVIE) {
+                    // It was read as an episode before (FEAT-030: the folder's kind was changed).
+                    db.mediaDao().insertMediaItem(filmItem(film))
+                    continue
+                }
+                val merged = CrawledCatalogMerge.mergeItem(filmItem(film), stored)
+                if (merged.title != stored.title || merged.year != stored.year) db.mediaDao().insertMediaItem(merged)
             }
-            for (ep in library.shows.flatMap { it.episodes }.filter { it.video.sourceKey in known }) {
-                dao.updateTitle(localId(ep.video.sourceKey), ep.title ?: "Episode ${ep.episode}")
+            for (show in library.shows) dao.updateSeriesTitle(localSeriesId(tree, show.folderName), show.title)
+            val knownEpisodes = library.shows.flatMap { it.episodes }.filter { it.video.sourceKey in known }
+            val storedEpisodes = knownEpisodes.map { localId(it.video.sourceKey) }.chunked(500).flatMap { dao.getItemsByIds(it) }.associateBy { it.id }
+            val renumberedSeries = mutableSetOf<String>()
+            for (ep in knownEpisodes) {
+                val stored = storedEpisodes[localId(ep.video.sourceKey)] ?: continue
+                val (seriesId, show) = showsBySource.getValue(ep.video.sourceKey)
+                if (stored.type != MediaType.EPISODE) {
+                    db.mediaDao().insertMediaItem(episodeItem(ep, seriesId))
+                    continue
+                }
+                // FEAT-030: a show the app made from a release's name has its real name now.
+                val moves = stored.seriesId != null && stored.seriesId != seriesId && isAppMade(stored.seriesId) && isAppMade(seriesId) &&
+                    seriesRows.none { it.id == stored.seriesId && normalize(it.title) == normalize(show.title) }
+                if (moves) {
+                    val twin = dao.getAllEpisodesOfSeries(seriesId).singleOrNull { it.seasonNumber == ep.season && it.episodeNumber == ep.episode }
+                    if (twin != null) {
+                        dao.relinkSource(ep.video.sourceKey, twin.id)
+                        continue
+                    }
+                    dao.moveToSeries(stored.id, seriesId)
+                }
+                val title = ep.title ?: "Episode ${ep.episode}"
+                if (stored.seasonNumber == ep.season && stored.episodeNumber == ep.episode) {
+                    // TMDB's title stays (BUG-021).
+                    if (stored.overview == null && stored.backdropPath == null) dao.updateTitle(stored.id, title)
+                } else {
+                    // Another number than before (FEAT-021): what TMDB said was about another episode.
+                    db.mediaDao().insertMediaItem(
+                        stored.copy(
+                            seriesId = if (moves) seriesId else stored.seriesId, title = title, seasonNumber = ep.season, episodeNumber = ep.episode,
+                            overview = null, backdropPath = null, voteAverage = null, runtimeSeconds = null
+                        )
+                    )
+                    stored.seriesId?.let { renumberedSeries += it }
+                }
+            }
+            // Asked again for the new numbers' titles, as for new episodes on Drive; the artwork stays meanwhile.
+            for (seriesId in renumberedSeries) {
+                db.mediaDao().getSeriesById(seriesId)?.let { db.mediaDao().insertSingleSeries(it.copy(tmdbId = null)) }
             }
 
-            linked += mergeIntoRealTitles(library, known, movies, seriesRows, visibleSeriesIds)
+            linked += mergeIntoRealTitles(library, known - keptSeparate, movies, seriesRows, visibleSeriesIds)
 
             dao.markTreeUnavailable(kind, tree)
             dao.insertSeriesIfAbsent(newSeries)
@@ -155,7 +216,7 @@ class LocalLibraryIndexer(
         }
 
         val total = library.films.size + library.shows.sumOf { it.episodes.size }
-        return LocalIndexResult(total, linked, added, pending.size)
+        return LocalIndexResult(total, linked, added, pending.size, library.films.size)
     }
 
     /** Called with the currently saved folders: copies in removed/revoked folders stop being playable. */
@@ -187,7 +248,7 @@ class LocalLibraryIndexer(
         var merged = 0
         for (film in library.films) {
             val itemId = appMadeItemOf(film.sourceKey) ?: continue
-            val parsed = com.drivecinema.app.core.metadata.MediaFilenameParser.parseMovie(film.fileName)
+            val parsed = film.film
             val year = parsed.year ?: continue
             val target = movies.filter {
                 !it.isDeleted && !isAppMade(it.id) && it.year == year && normalize(it.title) == normalize(parsed.cleanTitle)

@@ -89,7 +89,7 @@ class StartupSyncRequestCountTest {
     private fun startupSync() = runBlocking {
         val base = server.url("/drive/v3").toString().removeSuffix("/")
         val gateway = GoogleDriveGateway(baseUrl = base)
-        val engine = DriveLibrarySyncEngine(FolderQueueCrawler(baseUrl = base), db.mediaDao(), db.syncMetadataDao(), baseUrl = base)
+        val engine = DriveLibrarySyncEngine(FolderQueueCrawler(baseUrl = base), db.mediaDao(), db.syncMetadataDao())
         val validation = gateway.validateStreamingFolder("root", "t").getOrThrow() as FolderValidationResult.Valid
         assertTrue(engine.executeInitialCrawl(validation.filmsFolderId, validation.seriesFolderId, "t", "root").isSuccess)
     }

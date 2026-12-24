@@ -24,9 +24,13 @@ fun SettingsEntry(
         localFolderCount = settings.localFolders.value.size,
         pcSummary = pcSummary(settings.pcs.rows.value),
         skipIntroEnabled = settings.skipIntroEnabled.value,
+        previewMode = settings.previewMode.value,
         canAddLocalFolders = settings.canAddLocalFolders.value,
         deviceSyncEnabled = settings.deviceSyncEnabled.value,
-        deviceSyncStatus = settings.deviceSyncStatus.value
+        deviceSyncStatus = settings.deviceSyncStatus.value,
+        filmCount = home.movies.size,
+        seriesCount = home.series.size,
+        libraryRefreshedAt = settings.libraryRefreshedAt.value?.let { refreshedAtText(it) }
     )
     if (isTv) TvSettingsScreen(state, actions) else SettingsScreen(state, actions)
 }

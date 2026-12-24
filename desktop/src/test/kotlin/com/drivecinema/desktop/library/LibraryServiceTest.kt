@@ -4,6 +4,7 @@ import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.model.DriveFolder
 import com.drivecinema.app.core.model.DriveUser
+import com.drivecinema.app.core.network.FolderValidationResult
 import com.drivecinema.app.core.network.GoogleDriveGateway
 import com.drivecinema.app.core.sync.DriveLibrarySyncEngine
 import com.drivecinema.app.core.sync.FolderQueueCrawler
@@ -99,8 +100,7 @@ class LibraryServiceTest {
         val engine = DriveLibrarySyncEngine(
             crawler = FolderQueueCrawler(baseUrl = baseUrl),
             mediaDao = db.mediaDao(),
-            syncMetadataDao = db.syncMetadataDao(),
-            baseUrl = baseUrl
+            syncMetadataDao = db.syncMetadataDao()
         )
         return LibraryService(scope, GoogleDriveGateway(baseUrl = baseUrl), engine, settings)
     }
@@ -170,8 +170,11 @@ class LibraryServiceTest {
         assertTrue(picker.canCancel)
         // The picker tags the library in use as "Current".
         assertEquals("other", picker.currentFolderId)
+        assertTrue(service.lookInside(DriveFolder("other", "My Movies")) is FolderValidationResult.Valid)
         service.closeFolderPicker()
-        assertEquals(LibraryState.Ready("My Movies"), service.state.value)
+        val ready = service.state.value as LibraryState.Ready
+        assertEquals(LibraryState.Ready("My Movies"), ready.copy(updatedAt = null))
+        assertNotNull("says when it was read", ready.updatedAt)
     }
 
     @Test

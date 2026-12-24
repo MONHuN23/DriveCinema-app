@@ -14,7 +14,7 @@ class SkipIntroParsersTest {
             "intro_length_estimate_ms":104100}"""
         assertEquals(
             SkipDbAnswer.Found(IntroTimes(0, 101_400), SkipDbMatch.EXACT, 0, 0.9),
-            SkipIntroParsers.parseSkipDb(body)
+            SkipIntroParsers.parseSkipDb(body)?.intro
         )
     }
 
@@ -24,19 +24,19 @@ class SkipIntroParsersTest {
             "confidence":0.6}}}"""
         assertEquals(
             SkipDbAnswer.Found(IntroTimes(0, 31_000), SkipDbMatch.OUT_OF_RANGE, -48_100, 0.6),
-            SkipIntroParsers.parseSkipDb(body)
+            SkipIntroParsers.parseSkipDb(body)?.intro
         )
     }
 
     @Test
     fun skipDbNullIntroIsUnknown() {
-        assertEquals(SkipDbAnswer.Unknown, SkipIntroParsers.parseSkipDb("""{"segments":{"intro":null,"recap":null}}"""))
+        assertEquals(SkipDbAnswer.Unknown, SkipIntroParsers.parseSkipDb("""{"segments":{"intro":null,"recap":null}}""")?.intro)
     }
 
     @Test
     fun skipDbZeroZeroIsConfirmedNone() {
         val body = """{"segments":{"intro":{"start_ms":0,"end_ms":0,"match":"exact","confidence":0.9}}}"""
-        assertEquals(SkipDbAnswer.ConfirmedNone, SkipIntroParsers.parseSkipDb(body))
+        assertEquals(SkipDbAnswer.ConfirmedNone, SkipIntroParsers.parseSkipDb(body)?.intro)
     }
 
     @Test
@@ -45,20 +45,20 @@ class SkipIntroParsersTest {
             "confidence":"0.8"}}}"""
         assertEquals(
             SkipDbAnswer.Found(IntroTimes(61_000, 91_000), SkipDbMatch.SHIFTED, -1_200, 0.8),
-            SkipIntroParsers.parseSkipDb(body)
+            SkipIntroParsers.parseSkipDb(body)?.intro
         )
     }
 
     @Test
     fun skipDbInvertedRangeParsesAndIsLeftToTheRules() {
         val body = """{"segments":{"intro":{"start_ms":90000,"end_ms":60000,"match":"exact","confidence":0.9}}}"""
-        assertEquals(IntroTimes(90_000, 60_000), (SkipIntroParsers.parseSkipDb(body) as SkipDbAnswer.Found).times)
+        assertEquals(IntroTimes(90_000, 60_000), (SkipIntroParsers.parseSkipDb(body)?.intro as SkipDbAnswer.Found).times)
     }
 
     @Test
     fun skipDbUnknownMatchWordIsKeptAsUnknownMatch() {
         val body = """{"segments":{"intro":{"start_ms":1000,"end_ms":31000,"match":"fuzzy","confidence":0.9}}}"""
-        assertEquals(SkipDbMatch.UNKNOWN, (SkipIntroParsers.parseSkipDb(body) as SkipDbAnswer.Found).match)
+        assertEquals(SkipDbMatch.UNKNOWN, (SkipIntroParsers.parseSkipDb(body)?.intro as SkipDbAnswer.Found).match)
     }
 
     @Test
@@ -77,7 +77,7 @@ class SkipIntroParsersTest {
             "outro":{"start_sec":2291,"end_sec":2362,"start_ms":2291000,"end_ms":2362000},"no_intro":false}"""
         assertEquals(
             IntroDbAnswer.Found(IntroTimes(0, 27_000), submissionCount = 1, outroEndMs = 2_362_000),
-            SkipIntroParsers.parseIntroDb(body)
+            SkipIntroParsers.parseIntroDb(body)?.intro
         )
     }
 
@@ -86,19 +86,19 @@ class SkipIntroParsersTest {
         val body = """{"intro":{"start_sec":1.5,"end_sec":"92","submission_count":2},"outro":null,"no_intro":false}"""
         assertEquals(
             IntroDbAnswer.Found(IntroTimes(1_500, 92_000), submissionCount = 2, outroEndMs = null),
-            SkipIntroParsers.parseIntroDb(body)
+            SkipIntroParsers.parseIntroDb(body)?.intro
         )
     }
 
     @Test
     fun introDbNoIntroIsConfirmedNone() {
         val body = """{"intro":null,"outro":{"end_ms":2850000},"no_intro":true}"""
-        assertEquals(IntroDbAnswer.ConfirmedNone, SkipIntroParsers.parseIntroDb(body))
+        assertEquals(IntroDbAnswer.ConfirmedNone, SkipIntroParsers.parseIntroDb(body)?.intro)
     }
 
     @Test
     fun introDbNullIntroIsUnknown() {
-        assertEquals(IntroDbAnswer.Unknown, SkipIntroParsers.parseIntroDb("""{"intro":null,"no_intro":false}"""))
+        assertEquals(IntroDbAnswer.Unknown, SkipIntroParsers.parseIntroDb("""{"intro":null,"no_intro":false}""")?.intro)
     }
 
     @Test
@@ -106,5 +106,44 @@ class SkipIntroParsersTest {
         assertNull(SkipIntroParsers.parseIntroDb("<html>Bad gateway</html>"))
         assertNull(SkipIntroParsers.parseIntroDb("""{"error":"not found"}"""))
         assertNull(SkipIntroParsers.parseIntroDb("""{"intro":{"start_ms":0}}"""))
+    }
+
+    @Test
+    fun skipDbCreditsAndPreviewComeWithTheIntro() {
+        val body = """{"segments":{"intro":null,"recap":null,"outro":{"start_ms":3445600,"end_ms":3515600,"offset_ms":0,
+            "match":"exact","confidence":0.91},"preview":{"start_ms":3515600,"end_ms":3540000,"match":"exact","confidence":0.8}}}"""
+        assertEquals(
+            SkipDbSegments(
+                SkipDbAnswer.Unknown,
+                SkipDbAnswer.Found(IntroTimes(3_445_600, 3_515_600), SkipDbMatch.EXACT, 0, 0.91),
+                IntroTimes(3_515_600, 3_540_000)
+            ),
+            SkipIntroParsers.parseSkipDb(body)
+        )
+    }
+
+    @Test
+    fun introDbCreditsComeWithTheirOwnCount() {
+        val body = """{"intro":null,"outro":{"start_ms":2291000,"end_ms":2362000,"submission_count":3},"post_credits":null,"no_intro":true}"""
+        assertEquals(
+            IntroDbSegments(IntroDbAnswer.ConfirmedNone, IntroDbAnswer.Found(IntroTimes(2_291_000, 2_362_000), 3, 2_362_000)),
+            SkipIntroParsers.parseIntroDb(body)
+        )
+        assertEquals(IntroDbAnswer.ConfirmedNone, SkipIntroParsers.parseIntroDb("""{"intro":null,"no_outro":true}""")?.outro)
+    }
+
+    @Test
+    fun introDbCreditsWithASceneAfterThemAreNotUsed() {
+        val body = """{"intro":null,"outro":{"start_ms":2291000,"end_ms":2362000,"submission_count":3},
+            "post_credits":{"start_ms":2350000,"end_ms":2362000}}"""
+        assertEquals(IntroDbAnswer.Unknown, SkipIntroParsers.parseIntroDb(body)?.outro)
+    }
+
+    @Test
+    fun malformedCreditsNeverCostTheIntro() {
+        val skipDb = SkipIntroParsers.parseSkipDb("""{"segments":{"intro":{"start_ms":0,"end_ms":0},"outro":{"start_ms":"soon"}}}""")
+        assertEquals(SkipDbSegments(SkipDbAnswer.ConfirmedNone), skipDb)
+        val introDb = SkipIntroParsers.parseIntroDb("""{"intro":null,"outro":{"start_ms":5}}""")
+        assertEquals(IntroDbSegments(IntroDbAnswer.Unknown), introDb)
     }
 }

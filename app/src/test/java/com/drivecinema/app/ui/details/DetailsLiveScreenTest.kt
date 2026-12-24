@@ -14,7 +14,6 @@ import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.ui.navigation.AppNavigator
 import com.drivecinema.app.ui.navigation.NavTestLibrary
 import com.drivecinema.app.ui.navigation.Screen
-import com.drivecinema.app.ui.search.SearchViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -42,7 +41,7 @@ class DetailsLiveScreenTest {
         val episodes = episodes(completedUpTo)
         return SeriesDetailsState(
             series = series, seasons = listOf(1), selectedSeason = 1,
-            episodes = episodes, nextEpisode = DetailsViewModel.findNextTargetEpisode(episodes)
+            episodes = episodes, nextEpisode = episodes.firstOrNull { !it.isCompleted }
         )
     }
 
@@ -56,12 +55,12 @@ class DetailsLiveScreenTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasText("Play S1E1", substring = true)).assertIsFocused()
 
-        composeTestRule.onNodeWithText("E3. Episode 3").requestFocus().assertIsFocused()
+        composeTestRule.onNodeWithText("3. Episode 3").requestFocus().assertIsFocused()
 
         state.value = state(completedUpTo = 1)    // new EpisodeItems and a new nextEpisode (S1E2)
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("E3. Episode 3").assertIsFocused()
+        composeTestRule.onNodeWithText("3. Episode 3").assertIsFocused()
         composeTestRule.onNode(hasText("Play S1E2", substring = true)).assertIsNotFocused()
     }
 
@@ -78,7 +77,6 @@ class DetailsLiveScreenTest {
             NavTestLibrary.Screens(
                 navigator = navigator,
                 isTv = true,
-                searchViewModel = SearchViewModel(NavTestLibrary.mediaDao()),
                 newDetailsViewModel = {
                     DetailsViewModel(fakeMediaDao(), progressForSeries = { progress }, sourcesForSeries = { sources })
                 }

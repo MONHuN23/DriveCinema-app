@@ -11,7 +11,9 @@ import com.drivecinema.app.core.database.entity.MediaSourceEntity
 import com.drivecinema.app.core.database.entity.SourceKind
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.SeriesEntity
-import com.drivecinema.app.core.sync.DriveFileInfo
+import com.drivecinema.app.core.database.entity.TmdbCollectionEntity
+import com.drivecinema.app.core.database.DriveFileInfo
+import com.drivecinema.app.core.player.LocalIds
 import kotlinx.coroutines.flow.Flow
 
 data class ContinueWatchingItem(
@@ -28,11 +30,16 @@ data class ContinueWatchingItem(
     /** "S1E4" for episodes. */
     val episodeCode: String? = null,
     /** The series' last watched episode is finished; this card is the following episode, from the start. */
-    val isUpNext: Boolean = false
+    val isUpNext: Boolean = false,
+    /** The episode's own title: "Into the Storm". */
+    val episodeTitle: String? = null
 )
 
 /** Result row of [MediaDao.getEpisodeCountsFlow]. */
 data class SeriesEpisodeCount(val seriesId: String, val episodeCount: Int)
+
+/** A title matched on TMDB whose `/movie/{id}` or `/tv/{id}` details are still to be asked (FEAT-001, FEAT-017). */
+data class TitleWithoutDetails(val id: String, val tmdbId: Int)
 
 @Dao
 interface MediaDao {
@@ -110,31 +117,75 @@ interface MediaDao {
     """)
     suspend fun getUnenrichedSeries(): List<SeriesEntity>
 
-    @Query("SELECT * FROM media_items WHERE type = 'MOVIE' AND isDeleted = 0 AND (:query = '' OR title LIKE '%' || :query || '%') ORDER BY title ASC")
-    fun searchMoviesFlow(query: String): Flow<List<MediaItemEntity>>
+    /** Shown episodes made from local files, with nothing from TMDB (BUG-032). Drive's new ones clear their series' match in the crawl. */
+    @Query("""
+        SELECT * FROM media_items
+        WHERE id LIKE '${LocalIds.PREFIX}%' AND type = 'EPISODE' AND isDeleted = 0 AND overview IS NULL AND backdropPath IS NULL
+          AND seriesId IS NOT NULL AND seasonNumber IS NOT NULL AND episodeNumber IS NOT NULL
+    """)
+    suspend fun getUndescribedLocalEpisodes(): List<MediaItemEntity>
 
     @Query("""
-        SELECT * FROM series
-        WHERE (:query = '' OR title LIKE '%' || :query || '%')
-          AND EXISTS (SELECT 1 FROM media_items m WHERE m.seriesId = series.id AND m.isDeleted = 0)
-        ORDER BY title ASC
+        SELECT id, tmdbId FROM media_items
+        WHERE type = 'MOVIE' AND tmdbId IS NOT NULL AND detailsTmdbId IS NOT tmdbId AND isDeleted = 0
     """)
-    fun searchSeriesFlow(query: String): Flow<List<SeriesEntity>>
+    suspend fun getMoviesWithoutDetails(): List<TitleWithoutDetails>
+
+    @Query("""
+        SELECT id, tmdbId FROM series
+        WHERE tmdbId IS NOT NULL AND originalLanguage IS NULL
+          AND EXISTS (SELECT 1 FROM media_items m WHERE m.seriesId = series.id AND m.isDeleted = 0)
+    """)
+    suspend fun getSeriesWithoutLanguage(): List<TitleWithoutDetails>
+
+    /** Only while the row still has the match [tmdbId]: a crawl may have changed it during the TMDB request. */
+    @Query("""
+        UPDATE media_items SET
+            originalLanguage = COALESCE(:language, originalLanguage), originCountry = COALESCE(:countries, originCountry),
+            runtimeSeconds = COALESCE(runtimeSeconds, :runtimeSeconds), releaseDate = :releaseDate,
+            collectionId = :collectionId, detailsTmdbId = :tmdbId
+        WHERE id = :id AND tmdbId = :tmdbId
+    """)
+    suspend fun setMovieDetails(
+        id: String, tmdbId: Int, language: String?, countries: String?, runtimeSeconds: Int?, releaseDate: String?, collectionId: Int?
+    )
+
+    @Query("SELECT * FROM tmdb_collections")
+    fun getCollectionsFlow(): Flow<List<TmdbCollectionEntity>>
+
+    /** What a film's details say about its collection; a stored description stays. */
+    @Query("""
+        INSERT OR REPLACE INTO tmdb_collections (collectionId, name, posterPath, backdropPath, overview, overviewCheckedAt)
+        SELECT :id, :name, :posterPath, :backdropPath,
+            (SELECT overview FROM tmdb_collections WHERE collectionId = :id),
+            (SELECT overviewCheckedAt FROM tmdb_collections WHERE collectionId = :id)
+    """)
+    suspend fun saveCollection(id: Int, name: String, posterPath: String?, backdropPath: String?)
+
+    /** Collections the library shows (at least [atLeast] different films) whose description was never asked for. */
+    @Query("""
+        SELECT collectionId FROM tmdb_collections c
+        WHERE overviewCheckedAt IS NULL AND :atLeast <= (
+            SELECT COUNT(DISTINCT m.tmdbId) FROM media_items m WHERE m.collectionId = c.collectionId AND m.isDeleted = 0
+        )
+    """)
+    suspend fun getCollectionsWithoutOverview(atLeast: Int): List<Int>
+
+    @Query("UPDATE tmdb_collections SET overview = :overview, overviewCheckedAt = :now WHERE collectionId = :id")
+    suspend fun setCollectionOverview(id: Int, overview: String?, now: Long)
+
+    /** The origin of a series, as [setMovieDetails]. */
+    @Query("""
+        UPDATE series SET originalLanguage = :language, originCountry = COALESCE(:countries, originCountry)
+        WHERE id = :id AND tmdbId = :tmdbId
+    """)
+    suspend fun setSeriesOrigin(id: String, tmdbId: Int, language: String?, countries: String?)
 
     @Query("SELECT * FROM media_items WHERE seriesId = :seriesId AND isDeleted = 0 ORDER BY seasonNumber ASC, episodeNumber ASC")
     fun getEpisodesForSeriesFlow(seriesId: String): Flow<List<MediaItemEntity>>
 
     @Query("SELECT * FROM media_items WHERE seriesId = :seriesId AND isDeleted = 0 ORDER BY seasonNumber ASC, episodeNumber ASC")
     suspend fun getEpisodesForSeries(seriesId: String): List<MediaItemEntity>
-
-    @Query("SELECT * FROM media_items WHERE parentFolderId = :folderId AND isDeleted = 0")
-    suspend fun getItemsInFolder(folderId: String): List<MediaItemEntity>
-
-    @Query("UPDATE media_items SET isDeleted = 1 WHERE id = :id")
-    suspend fun markDeleted(id: String)
-
-    @Query("UPDATE media_items SET isDeleted = 1 WHERE parentFolderId = :folderId")
-    suspend fun markFolderItemsDeleted(folderId: String)
 
     @Query("UPDATE media_sources SET isAvailable = 0 WHERE kind = :kind")
     suspend fun markSourcesUnavailable(kind: SourceKind)
@@ -250,7 +301,7 @@ interface MediaDao {
      */
     @Query("""
         SELECT id, title, type, posterPath, backdropPath, positionMs, durationMs, lastWatchedAt,
-               NULL AS seriesId, NULL AS episodeCode, 0 AS isUpNext FROM (
+               NULL AS seriesId, NULL AS episodeCode, 0 AS isUpNext, NULL AS episodeTitle FROM (
             SELECT m.id AS id, m.title AS title, m.type AS type, m.posterPath AS posterPath,
                    m.backdropPath AS backdropPath, p.positionMs AS positionMs, p.durationMs AS durationMs,
                    p.isCompleted AS isCompleted, MAX(p.lastWatchedAt) AS lastWatchedAt

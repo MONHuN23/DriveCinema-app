@@ -111,13 +111,13 @@ object MediaInfoFormat {
 
     /**
      * One line per copy: "2 h 12 min · 2160p HDR · HEVC · E-AC-3 5.1 · MKV · 8.4 GB · Drive". Unknown parts are left
-     * out; null when nothing but the source is known. [withSource] adds where the copy is.
+     * out; null when nothing but the source is known. [withSource] adds where the copy is, [withLength] how long it is.
      */
-    fun infoLine(source: MediaSourceEntity, withSource: Boolean = true): String? {
+    fun infoLine(source: MediaSourceEntity, withSource: Boolean = true, withLength: Boolean = true): String? {
         val resolution = resolutionLabel(source.widthPx, source.heightPx)?.let { if (source.isHdr == true) "$it HDR" else it }
         val audio = listOfNotNull(source.audioCodec, channelsLabel(source.audioChannels)).joinToString(" ").ifEmpty { null }
         val parts = listOfNotNull(
-            durationLabel(source.durationMs),
+            if (withLength) durationLabel(source.durationMs) else null,
             resolution,
             source.videoCodec,
             audio,

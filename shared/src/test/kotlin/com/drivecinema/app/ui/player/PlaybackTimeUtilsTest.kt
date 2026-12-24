@@ -7,9 +7,9 @@ class PlaybackTimeUtilsTest {
 
     @Test
     fun testFormatTimeZeroAndMinutes() {
-        assertEquals("00:00", PlaybackTimeUtils.formatTime(0L))
-        assertEquals("00:09", PlaybackTimeUtils.formatTime(9_000L))
-        assertEquals("01:05", PlaybackTimeUtils.formatTime(65_000L))
+        assertEquals("0:00", PlaybackTimeUtils.formatTime(0L))
+        assertEquals("0:09", PlaybackTimeUtils.formatTime(9_000L))
+        assertEquals("1:05", PlaybackTimeUtils.formatTime(65_000L))
         assertEquals("59:59", PlaybackTimeUtils.formatTime(3_599_000L))
     }
 
@@ -22,7 +22,7 @@ class PlaybackTimeUtilsTest {
 
     @Test
     fun testFormatTimeNegativeReturnsZero() {
-        assertEquals("00:00", PlaybackTimeUtils.formatTime(-5000L))
+        assertEquals("0:00", PlaybackTimeUtils.formatTime(-5000L))
     }
 
     @Test

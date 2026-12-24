@@ -44,6 +44,31 @@ class BatchedCrawlTest {
         driveRequests = 0
     )
 
+    /** BUG-027: samples and trailers never become a copy of their film or episode; titles with the word stay. */
+    @Test
+    fun samplesAndTrailersAreLeftOut() = runBlocking {
+        val base = serve(FakeDriveTree().apply {
+            folder("root", "films", "Films")
+            folder("root", "series", "Series")
+            video("root", "s0", "Loose.2001.1080p.sample.mkv")
+            folder("films", "release", "Film.2019.2160p-GRP")
+            video("release", "film", "Film.2019.2160p-GRP.mkv")
+            video("release", "s1", "Film.2019.2160p-GRP.Sample.mkv")
+            folder("release", "samples", "Sample")
+            video("samples", "s2", "film.mkv")
+            video("films", "real", "The Sample (2010).mkv")
+            folder("series", "show", "Trailer Park Boys (2001)")
+            video("show", "e1", "Trailer Park Boys S01E01.mkv")
+            folder("show", "season", "Season 02")
+            video("season", "e2", "Trailer Park Boys S02E01.mkv")
+            video("season", "s3", "Trailer.Park.Boys.S02E01.720p-GRP.sample.mkv")
+        })
+        val library = batched(base)
+        assertEquals(setOf("film", "real"), library.movies.map { it.id }.toSet())
+        assertEquals(setOf("e1", "e2"), library.episodes.map { it.id }.toSet())
+        assertEquals("nothing is remembered of them either", setOf("film", "real", "e1", "e2"), library.fileInfo.keys)
+    }
+
     /** Nested films, videos in the root, shows with and without season folders, Extras, a season of 1,205 episodes. */
     private fun variedLibrary() = FakeDriveTree().apply {
         folder("root", "films", "Films")
@@ -198,5 +223,29 @@ class BatchedCrawlTest {
 
     private companion object {
         const val SEASONS = 3
+    }
+
+    /** FEAT-020 and BUG-020: the folder names the film in it, and a dot in a series folder's name cuts nothing. */
+    @Test
+    fun aFilmFolderNamesTheFilmInIt() = runBlocking {
+        val tree = FakeDriveTree().apply {
+            folder("root", "films", "Films")
+            folder("root", "series", "Series")
+            video("films", "loose", "Alpha (2010).mkv")
+            folder("films", "ted", "Ted (2012)")
+            video("ted", "t1", "xyz-final.mkv")
+            folder("films", "best", "Best of 2020")
+            video("best", "b1", "Beta.2012.mkv")
+            folder("series", "robot", "Mr. Robot (2015)")
+            folder("robot", "s1", "Season 01")
+            video("s1", "e4", "whatever 1x04.mkv")
+        }
+        val library = batched(serve(tree))
+        assertEquals(
+            mapOf("loose" to ("Alpha" to 2010), "t1" to ("Ted" to 2012), "b1" to ("Beta" to 2012)),
+            library.movies.associate { it.id to (it.title to it.year) }
+        )
+        assertEquals("Mr Robot" to 2015, library.series.single().let { it.title to it.year })
+        assertEquals(1 to 4, library.episodes.single().let { it.seasonNumber to it.episodeNumber })
     }
 }

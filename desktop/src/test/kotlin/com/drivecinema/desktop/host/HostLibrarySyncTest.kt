@@ -14,6 +14,7 @@ import com.drivecinema.app.core.host.PairedHost
 import com.drivecinema.app.core.host.PairedHostStore
 import com.drivecinema.app.core.player.PlaybackSelector
 import com.drivecinema.desktop.library.DesktopDatabase
+import com.drivecinema.desktop.local.LibraryFolder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -58,16 +59,15 @@ class HostLibrarySyncTest {
         host = MediaHost(
             File(dir, "pc"),
             object : HostSettings {
-                override fun sharingEnabled() = sharing
-                override fun setSharingEnabled(enabled: Boolean) { sharing = enabled }
                 override fun allowVpn() = false
                 override fun setAllowVpn(allowed: Boolean) = Unit
             },
-            sharedFolders = { listOf(library) },
+            folders = { listOf(LibraryFolder(library.toString(), stream = sharing)) },
             computerName = { "Living room PC" },
             httpsPort = 0, pairingPort = 0, discoveryPort = 0
         )
-        host.setSharing(true)
+        sharing = true
+        host.foldersChanged()
         db = DesktopDatabase.open(File(dir, "phone-db").apply { mkdirs() })
         runBlocking {
             // The phone already has "Dune" from Drive, with watch progress.
@@ -174,7 +174,8 @@ class HostLibrarySyncTest {
     fun whenThePcIsOffItsCopiesStopAndDriveTakesOver() = runBlocking {
         val sync = pairedSync()
         sync.syncAll()
-        host.setSharing(false)
+        sharing = false
+        host.foldersChanged()
 
         assertNull(sync().syncAll().single().reachableAt)
         val dune = PlaybackSelector(db.mediaSourceDao()).candidates("drive-dune")
@@ -182,7 +183,8 @@ class HostLibrarySyncTest {
         assertFalse("a PC-only title is hidden while the PC is off", db.mediaDao().getAllMovies().any { it.title == "Heat" })
         assertNotNull("watch history kept", db.playbackProgressDao().getProgress("drive-dune"))
 
-        host.setSharing(true)
+        sharing = true
+        host.foldersChanged()
         // Tests use a random port; the real app always uses the same one, so the pairing stays valid.
         stored.replaceAll { _, h -> h.copy(pairing = h.pairing.copy(httpsPort = host.status.value.port!!)) }
         val back = sync()
@@ -210,7 +212,8 @@ class HostLibrarySyncTest {
     fun aPcThatIsMerelyOffIsKept() = runBlocking {
         val sync = pairedSync()
         sync.syncAll()
-        host.setSharing(false)
+        sharing = false
+        host.foldersChanged()
         val result = sync.syncAll().single()
         assertFalse(result.removedByPc)
         assertEquals("still paired, just unreachable", 1, stored.size)

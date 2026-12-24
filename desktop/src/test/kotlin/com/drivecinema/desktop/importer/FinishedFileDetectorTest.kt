@@ -93,7 +93,7 @@ class FinishedFileDetectorTest {
     @Test
     fun detectorFindsFilesThatArrivedWhileTheAppWasOffAndInNewSubfolders() {
         val film = write("Films/Film (2024).mkv", 1_000)
-        write("Films/Film (2024).mkv.part", 500)
+        write("Other (2024).mkv.part", 500)
         val detector = detector()
 
         assertTrue("first tick only starts the quiet period", detector.tick().isEmpty())
@@ -122,6 +122,38 @@ class FinishedFileDetectorTest {
         assertEquals(listOf(2_000L), detector.tick().map { it.sizeBytes })
         now = 90_000
         assertTrue("reported once", detector.tick().isEmpty())
+    }
+
+    /** BUG-028: a file may have its full size long before its download is complete. */
+    @Test
+    fun aFileWaitsForTheRestOfItsDownload() {
+        val first = write("Show.S01.1080p.WEB/Show.S01E01.1080p.mkv", 1_000)
+        val partial = write("Show.S01.1080p.WEB/Subs/Show.S01E02.1080p.mkv.!qB", 500)
+        val other = write("Other.S01E01.mkv", 1_000)
+        now = System.currentTimeMillis() + 60_000
+        val detector = detector()
+        detector.tick()
+        now += 20_000
+        assertEquals("only what isn't part of it", listOf(other), detector.tick().map { it.path })
+
+        val second = partial.resolveSibling("Show.S01E02.1080p.mkv")
+        Files.move(partial, second)
+        Files.setLastModifiedTime(second, java.nio.file.attribute.FileTime.fromMillis(now))
+        now += 5_000
+        assertTrue("one of them changed 5 s ago", detector.tick().isEmpty())
+        now += 20_000
+        assertEquals(setOf(first, second), detector.tick().map { it.path }.toSet())
+    }
+
+    /** BUG-027 */
+    @Test
+    fun samplesAndTrailersAreNotFound() {
+        write("Film.2010.1080p/Sample/film-sample.mkv", 100)
+        write("Film.2010.1080p/Film.2010.1080p.Sample.mkv", 100)
+        val detector = detector()
+        detector.tick()
+        now = 20_000
+        assertTrue(detector.tick().isEmpty())
     }
 
     @Test

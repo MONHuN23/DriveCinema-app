@@ -73,5 +73,38 @@ object DriveCinemaSchemaSteps {
         )
     )
 
-    val ALL: List<SchemaStep> = listOf(STEP_2_3, STEP_3_4, STEP_4_5)
+    /**
+     * v5 → v6 (FEAT-001): where a title is from (TMDB's original language and countries), to tell anime from other
+     * animation. Additive, nullable columns only: existing rows read as "unknown" until the enrichment backfill.
+     */
+    val STEP_5_6 = SchemaStep(
+        5, 6,
+        listOf(
+            "ALTER TABLE `media_items` ADD COLUMN `originalLanguage` TEXT",
+            "ALTER TABLE `media_items` ADD COLUMN `originCountry` TEXT",
+            "ALTER TABLE `series` ADD COLUMN `originalLanguage` TEXT",
+            "ALTER TABLE `series` ADD COLUMN `originCountry` TEXT"
+        )
+    )
+
+    /**
+     * v6 → v7 (M5): the user's lists (FEAT-016) and TMDB's film collections (FEAT-017). New tables and nullable columns
+     * only; the enrichment asks TMDB about each matched film once more to fill the columns.
+     */
+    val STEP_6_7 = SchemaStep(
+        6, 7,
+        listOf(
+            "CREATE TABLE IF NOT EXISTS `user_lists` (`listId` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deletedAt` INTEGER, PRIMARY KEY(`listId`))",
+            "CREATE TABLE IF NOT EXISTS `list_items` (`listId` TEXT NOT NULL, `itemKey` TEXT NOT NULL, " +
+                "`addedAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `removedAt` INTEGER, PRIMARY KEY(`listId`, `itemKey`))",
+            "CREATE TABLE IF NOT EXISTS `tmdb_collections` (`collectionId` INTEGER NOT NULL, `name` TEXT NOT NULL, " +
+                "`posterPath` TEXT, `backdropPath` TEXT, `overview` TEXT, `overviewCheckedAt` INTEGER, PRIMARY KEY(`collectionId`))",
+            "ALTER TABLE `media_items` ADD COLUMN `releaseDate` TEXT",
+            "ALTER TABLE `media_items` ADD COLUMN `collectionId` INTEGER",
+            "ALTER TABLE `media_items` ADD COLUMN `detailsTmdbId` INTEGER"
+        )
+    )
+
+    val ALL: List<SchemaStep> = listOf(STEP_2_3, STEP_3_4, STEP_4_5, STEP_5_6, STEP_6_7)
 }

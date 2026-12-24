@@ -117,8 +117,7 @@ class LibraryFolderSwitcherTest {
         syncEngine = DriveLibrarySyncEngine(
             crawler = FolderQueueCrawler(baseUrl = baseUrl),
             mediaDao = db.mediaDao(),
-            syncMetadataDao = db.syncMetadataDao(),
-            baseUrl = baseUrl
+            syncMetadataDao = db.syncMetadataDao()
         )
         switcher = LibraryFolderSwitcher(GoogleDriveGateway(baseUrl = baseUrl), syncEngine, credentialStore)
     }
@@ -154,8 +153,6 @@ class LibraryFolderSwitcherTest {
         assertEquals(listOf("showB"), visibleSeriesIds())
         assertEquals(listOf("bep1"), db.mediaDao().getEpisodesForSeries("showB").map { it.id })
         assertEquals("rootB", AuthCredentialStore(context).getCredentials()?.rootFolderId)
-        // Task N.1: no Changes page token is fetched any more, and the previous library's one is dropped.
-        assertNull(db.syncMetadataDao().getMetadata(DriveLibrarySyncEngine.SYNC_TOKEN_KEY))
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.drivecinema.app.core.naming
 
+import com.drivecinema.app.core.database.entity.MediaItemEntity
+import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.metadata.NamingGuide
 import com.drivecinema.app.core.metadata.TmdbMetadata
 import com.drivecinema.app.core.metadata.TmdbSeriesResult
@@ -14,7 +16,17 @@ import kotlinx.coroutines.launch
 
 enum class NamingSearchKind { SERIES, FILMS }
 
-/** One TMDB season in the naming table: closed until opened, then its rows in [layout] (Task R.2/R.3). */
+/** A title of the user's own library, to see its names without typing (FEAT-011). */
+data class NamingLibraryTitle(val kind: NamingSearchKind, val tmdbId: Int, val title: String, val year: Int?, val posterPath: String?) {
+    companion object {
+        /** The titles TMDB knows; the others have no names to show. */
+        fun from(series: List<SeriesEntity>, movies: List<MediaItemEntity>): List<NamingLibraryTitle> =
+            series.mapNotNull { s -> s.tmdbId?.let { NamingLibraryTitle(NamingSearchKind.SERIES, it, s.title, s.year, s.posterPath) } } +
+                movies.mapNotNull { m -> m.tmdbId?.let { NamingLibraryTitle(NamingSearchKind.FILMS, it, m.title, m.year, m.posterPath) } }
+    }
+}
+
+/** One TMDB season in the naming table: loaded when it is first shown, its rows in [layout] (Task R.2/R.3). */
 data class NamingSeasonSection(
     val season: Int,
     val isOpen: Boolean = false,
@@ -42,6 +54,17 @@ sealed interface NamingPick {
         /** The seasons in the order the table shows them: 1, 2, … then Specials (season 0). */
         val orderedSections: List<NamingSeasonSection>
             get() = sections.values.sortedWith(compareBy({ it.season == 0 }, { it.season }))
+
+        /** The one season whose episodes are shown (FEAT-011). */
+        val openSection: NamingSeasonSection? get() = sections.values.firstOrNull { it.isOpen }
+
+        /** The folder the shown season's files go in: an arc can have its own ([NamingGuide.Layout.ARC_FOLDER]). */
+        val folderName: String? get() = openSection?.table?.seriesFolder ?: plan?.folderName
+
+        /** Whether the app finds this show by [folderName]; null: it couldn't be checked. */
+        val folderFindsShow: Boolean? get() = openSection?.table.let { if (it != null) it.folderFindsShow else plan?.folderFindsShow }
+
+        fun episodeCount(season: Int): Int = plan?.seasons?.firstOrNull { it.seasonNumber == season }?.episodeCount ?: 0
     }
 
     data class Film(
@@ -61,15 +84,25 @@ data class NamingGuideState(
     val seriesResults: List<TmdbSeriesResult>? = null,
     val filmResults: List<TmdbMetadata>? = null,
     val searchFailed: Boolean = false,
-    val picked: NamingPick? = null
-)
+    val picked: NamingPick? = null,
+    /** The user's own file type, in every name shown. */
+    val extension: String = EXTENSIONS.first(),
+    /** The last names looked up, the newest first: "Films/Ted (2012).mkv", "Series/Breaking Bad (2008)/". */
+    val recent: List<String> = emptyList()
+) {
+    companion object {
+        /** The file types offered. */
+        val EXTENSIONS = listOf("mkv", "mp4")
+    }
+}
 
 /**
  * The naming helper's search and table (Tasks R.2/R.3, design `docs/design/r0-naming-helper.md` §3, §5), shared by the
  * phone, the TV and the desktop. Every name and every check comes from [guide] (R.1); this only keeps what the
  * screen shows. A search runs [liveSearchDelayMs] after the typing stops (at least [LIVE_SEARCH_MIN_CHARS]
  * characters; each change cancels the search before it), or at once on Search, and a season is fetched when it is
- * first opened, so One Piece costs 1–3 searches + 1 season list + 1–2 checks, and 1 request per opened season.
+ * first shown, so One Piece costs 1–3 searches + 1 season list + 1–2 checks, and 1 request per season looked at
+ * (its first season at once).
  *
  * Calls are made from [scope]'s thread (the UI thread on every device): [guide] keeps plain maps.
  */
@@ -114,13 +147,14 @@ class NamingGuideModel(
         }
     }
 
-    /** Series or Films; results of the other kind are dropped and the query is searched again as the new kind. */
+    /** Series or Films; the other kind's results and picked title are dropped, and the query is searched again as the new kind. */
     fun setKind(kind: NamingSearchKind) {
         if (kind == _state.value.kind) return
         liveSearchJob?.cancel()
         searchJob?.cancel()
+        pickJob?.cancel()
         searchedFor = null
-        _state.update { it.copy(kind = kind, seriesResults = null, filmResults = null, isSearching = false, searchFailed = false) }
+        _state.update { it.copy(kind = kind, picked = null, seriesResults = null, filmResults = null, isSearching = false, searchFailed = false) }
         if (_state.value.query.trim().length >= LIVE_SEARCH_MIN_CHARS) runSearch()
     }
 
@@ -173,6 +207,31 @@ class NamingGuideModel(
                     sections = plan.seasons.associate { it.seasonNumber to NamingSeasonSection(it.seasonNumber, arcOffered = guide.arcOffered(plan, it.seasonNumber)) }
                 )
             }
+            if (plan != null) {
+                remember(NamingTexts.seriesFolderPath(plan.folderName))
+                seriesPick()?.orderedSections?.firstOrNull()?.let { openSeason(it.season) }
+            }
+        }
+    }
+
+    /**
+     * A title of the user's library: it is searched like a typed one (the folder name depends on the other results)
+     * and picked. When TMDB's results don't have it, they stay on the screen.
+     */
+    fun pickFromLibrary(title: NamingLibraryTitle) {
+        setKind(title.kind)
+        setQuery(title.title)
+        search()
+        val search = searchJob
+        pickJob?.cancel()
+        pickJob = scope.launch {
+            search?.join()
+            val state = _state.value
+            if (state.query != title.title || state.kind != title.kind) return@launch
+            when (title.kind) {
+                NamingSearchKind.SERIES -> state.seriesResults?.firstOrNull { it.metadata.tmdbId == title.tmdbId }?.let(::pickSeries)
+                NamingSearchKind.FILMS -> state.filmResults?.firstOrNull { it.tmdbId == title.tmdbId }?.let(::pickFilm)
+            }
         }
     }
 
@@ -181,7 +240,8 @@ class NamingGuideModel(
         pickJob?.cancel()
         _state.update { it.copy(picked = NamingPick.Film(film)) }
         pickJob = scope.launch {
-            val plan = guide.filmPlan(film)
+            val plan = guide.filmPlan(film).let { it.copy(fileName = it.fileName.withType(_state.value.extension)) }
+            remember(NamingTexts.filmPath(plan))
             _state.update { state ->
                 val picked = state.picked as? NamingPick.Film
                 if (picked?.film?.tmdbId != film.tmdbId) state else state.copy(picked = picked.copy(plan = plan, isLoading = false))
@@ -195,16 +255,41 @@ class NamingGuideModel(
         _state.update { it.copy(picked = null) }
     }
 
-    /** Opens or closes season [season]; the first opening loads it. */
-    fun toggleSeason(season: Int) {
-        val section = seriesPick()?.sections?.get(season) ?: return
-        if (section.isOpen) {
-            updateSection(season) { it.copy(isOpen = false) }
-        } else {
-            updateSection(season) { it.copy(isOpen = true) }
-            if (section.table == null && !section.isLoading) load(season, section.layout)
-        }
+    /** Back to the start: no search, no results. */
+    fun startOver() {
+        closePick()
+        setQuery("")
     }
+
+    /** Shows [season] instead of the season shown so far; the first time it is loaded. */
+    fun openSeason(season: Int) {
+        val picked = seriesPick() ?: return
+        val section = picked.sections[season] ?: return
+        updateSeries(picked.result) { current ->
+            current.copy(sections = current.sections.mapValues { (number, s) -> s.copy(isOpen = number == season) })
+        }
+        if (section.table == null && !section.isLoading) load(season, section.layout)
+    }
+
+    /** The file type of every name shown, now and later. It changes nothing the app reads, so TMDB isn't asked. */
+    fun setExtension(extension: String) = _state.update { state ->
+        state.copy(
+            extension = extension,
+            recent = state.recent.map { if (it.endsWith("/")) it else it.withType(extension) },
+            picked = when (val picked = state.picked) {
+                is NamingPick.Film -> picked.copy(plan = picked.plan?.let { it.copy(fileName = it.fileName.withType(extension)) })
+                is NamingPick.Series -> picked.copy(sections = picked.sections.mapValues { (_, s) -> s.copy(table = s.table?.withType(extension)) })
+                null -> null
+            }
+        )
+    }
+
+    private fun remember(path: String) = _state.update { it.copy(recent = (listOf(path) + it.recent).distinct().take(RECENT_MAX)) }
+
+    private fun String.withType(extension: String) = "${substringBeforeLast('.')}.$extension"
+
+    private fun NamingGuide.SeasonTable.withType(extension: String) =
+        copy(rows = rows.map { it.copy(fileName = it.fileName.withType(extension)) })
 
     /** A layout chip: the season again in [layout] (from the cache, no request after the first). */
     fun setLayout(season: Int, layout: NamingGuide.Layout) {
@@ -235,7 +320,7 @@ class NamingGuideModel(
                 current.copy(sections = current.sections + (season to section.copy(
                     isLoading = false,
                     failed = table == null,
-                    table = table ?: section.table,
+                    table = table?.withType(_state.value.extension) ?: section.table,
                     runningNumbersOffered = running
                 )))
             }
@@ -248,6 +333,9 @@ class NamingGuideModel(
 
         /** The shortest query searched as you type ("a" finds thousands of titles; Search still asks for it). */
         const val LIVE_SEARCH_MIN_CHARS = 2
+
+        // shortcut: the recent names are gone when the app closes, save them in the settings if they are missed.
+        private const val RECENT_MAX = 5
     }
 
     private fun seriesPick(): NamingPick.Series? = _state.value.picked as? NamingPick.Series

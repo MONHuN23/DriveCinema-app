@@ -41,6 +41,10 @@ class AppDataClientTest {
         assertEquals("Bearer tok", first.getHeader("Authorization"))
         assertEquals("/drive/v3/files", first.requestUrl!!.encodedPath)
         assertEquals("appDataFolder", first.requestUrl!!.queryParameter("spaces"))
+        assertEquals(
+            "watch progress, lists and folder wishes in one request",
+            "(name contains 'progress-' or name contains 'lists-' or name contains 'folders-') and trashed = false", first.requestUrl!!.queryParameter("q")
+        )
         assertEquals("p2", server.takeRequest().requestUrl!!.queryParameter("pageToken"))
     }
 

@@ -3,7 +3,6 @@ package com.drivecinema.app.ui.tv.setup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -101,7 +100,6 @@ fun TvStorageUnsupportedDialog(
                             indication = null,
                             onClick = onDismissRequest
                         )
-                        .focusable(interactionSource = okInteractionSource)
                         .onKeyEvent { keyEvent ->
                             if (keyEvent.type == KeyEventType.KeyDown &&
                                 (keyEvent.key == Key.DirectionCenter ||

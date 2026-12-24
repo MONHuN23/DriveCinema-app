@@ -1,5 +1,9 @@
 package com.drivecinema.app.ui.details
 
+import com.drivecinema.app.core.database.entity.SourceKind
+import com.drivecinema.app.core.database.entity.MediaSourceEntity
+import com.drivecinema.app.core.browse.TitleKeys
+import com.drivecinema.app.core.browse.TitleCard
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.FocusDirection
@@ -18,6 +22,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
@@ -27,10 +32,9 @@ import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.theme.DriveCinemaTheme
+import com.drivecinema.app.ui.player.START_OVER_POSITION_MS
 import com.drivecinema.app.ui.design.dcFocusOverflow
-import com.drivecinema.app.ui.tv.home.TvAmbientBackdropDefaults
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -71,7 +75,7 @@ class TvDetailsLayoutTest {
         val episodes = episodes(watchedUpTo)
         return SeriesDetailsState(
             series = series, seasons = listOf(1, 2), selectedSeason = 1, episodes = episodes,
-            nextEpisode = DetailsViewModel.findNextTargetEpisode(episodes)
+            nextEpisode = episodes.firstOrNull { !it.isCompleted }
         )
     }
 
@@ -147,28 +151,28 @@ class TvDetailsLayoutTest {
     }
 
     @Test
-    fun thePanelShowsTheEpisodeFocusRestsOnAndGoesWhenTheListIsLeft() {
-        val panel = EpisodePanelState()
+    fun thePanelIsAlwaysThereAndShowsTheFocusedEpisodeAtOnce() {
+        showSeries()
+        // On Play: the episode it starts.
+        rule.onNodeWithText("E4. Episode title 4").assertIsDisplayed()
+        rule.onNodeWithText("Resume from 10:00").assertIsDisplayed()
+        val place = rule.onNodeWithTag("tv_episode_panel").getUnclippedBoundsInRoot()
+        assertEquals(544f, place.left.value, 0.5f)
+        assertEquals(172f, place.top.value, 0.5f)
+
         rule.mainClock.autoAdvance = false
-        showSeries(panel = panel)
-        rule.mainClock.advanceTimeBy(100)
-
-        rule.onNodeWithTag("tv_episode_e2").requestFocus()
-        rule.mainClock.advanceTimeBy(80)
         rule.onNodeWithTag("tv_episode_e3").requestFocus()
-        rule.mainClock.advanceTimeBy(80)
-        assertNull("nothing while focus moves", panel.shownKey)
-
-        rule.mainClock.advanceTimeBy(TvAmbientBackdropDefaults.RestMillis + 200)
-        assertEquals("e3", panel.shownKey)
-        rule.onNodeWithTag("tv_episode_panel").assertExists()
-        rule.onNodeWithText("E3. Episode title 3").assertExists()
-        rule.onNodeWithText("What happens in episode 3.").assertExists()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("E3. Episode title 3").assertIsDisplayed()
+        rule.onNodeWithText("What happens in episode 3.").assertIsDisplayed()
+        rule.onNodeWithText("Watched").assertIsDisplayed()
+        assertEquals(place.top, rule.onNodeWithTag("tv_episode_panel").getUnclippedBoundsInRoot().top)
 
         rule.onNodeWithTag("season_tab_1").requestFocus()
-        rule.mainClock.advanceTimeBy(100)
-        assertNull(panel.shownKey)
-        rule.onNodeWithTag("tv_episode_panel").assertDoesNotExist()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("E4. Episode title 4").assertIsDisplayed()
     }
 
     @OptIn(ExperimentalTestApi::class) // keyDown / keyUp
@@ -179,21 +183,18 @@ class TvDetailsLayoutTest {
         showSeries(panel = panel)
         rule.mainClock.advanceTimeBy(100) // Play takes the first focus, as when the page opens
         rule.onNodeWithTag("tv_episode_e1").requestFocus()
-        rule.mainClock.advanceTimeBy(1_000)
+        rule.mainClock.advanceTimeBy(100)
         assertEquals("e1", panel.shownKey)
 
-        val second = rule.onNodeWithTag("tv_episode_e2")
-        second.performKeyInput { keyDown(Key.DirectionDown) }
-        second.requestFocus()
-        rule.mainClock.advanceTimeBy(600) // the TV's wait before key repeat
-        rule.onNodeWithTag("tv_episode_e3").requestFocus()
-        rule.mainClock.advanceTimeBy(600)
-        assertEquals("not per row while the key is down", "e1", panel.shownKey)
+        // Down for a second: one step, the wait before key repeat, then a step every 50 ms to the last episode.
+        rule.onNodeWithTag("tv_episode_e1").performKeyInput { keyDown(Key.DirectionDown); advanceEventTime(1_000) }
+        rule.mainClock.advanceTimeBy(100)
+        rule.onNodeWithTag("tv_episode_e8").assertIsFocused()
+        assertEquals("only the first step while the key is down", "e2", panel.shownKey)
 
-        rule.onNodeWithTag("tv_episode_e3").performKeyInput { keyUp(Key.DirectionDown) }
-        rule.waitForIdle()
-        rule.mainClock.advanceTimeBy(TvAmbientBackdropDefaults.RestMillis + 200)
-        assertEquals("e3", panel.shownKey)
+        rule.onNodeWithTag("tv_episode_e8").performKeyInput { keyUp(Key.DirectionDown) }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals("e8", panel.shownKey)
     }
 
     @Test
@@ -243,7 +244,7 @@ class TvDetailsLayoutTest {
         showSeries(panel = panel)
         rule.mainClock.advanceTimeBy(100)
         rule.onNodeWithTag("tv_episode_e4").requestFocus() // started: 10 of 22 minutes
-        rule.mainClock.advanceTimeBy(TvAmbientBackdropDefaults.RestMillis + 200)
+        rule.mainClock.advanceTimeBy(200)
         assertEquals("e4", panel.shownKey)
 
         val bars = rule.onAllNodes(
@@ -265,7 +266,7 @@ class TvDetailsLayoutTest {
                     movie,
                     progress = PlaybackProgressEntity(mediaItemId = "dune", positionMs = 14_000, durationMs = 9_300_000),
                     onPlayClick = {},
-                    infoLines = listOf("2 h 35 min · 1080p · MKV · 15.5 GB · Drive")
+                    copies = listOf(copy(SourceKind.DRIVE, 1080, "MKV"))
                 )
             }
         }
@@ -273,9 +274,93 @@ class TvDetailsLayoutTest {
 
         val play = rule.onNodeWithTag("details_play")
         play.assertIsFocused().assertIsDisplayed()
-        play.assertTextEquals("Resume from 0:14")
+        play.assertTextEquals("Resume · 154 min left")
         assertTrue("Play is ${playWidth()}", playWidth() < 960.dp * 0.4f)
-        rule.onNodeWithText("2021 · 2h 35m · rated 7.8").assertExists()
-        rule.onNodeWithText("2 h 35 min · 1080p · MKV · 15.5 GB · Drive").assertIsDisplayed()
+        rule.onNodeWithText("7.8").assertExists()
+        rule.onNodeWithText("2021 · 2h 35m").assertExists()
+        rule.onNodeWithTag("movie_copy_0").assertIsDisplayed().assertTextEquals("Drive", "1080p · MKV", "Plays this one")
+    }
+
+    private fun copy(kind: SourceKind, height: Int, container: String) = MediaSourceEntity(
+        sourceKey = "$kind", mediaItemId = "dune", kind = kind, heightPx = height, widthPx = height * 16 / 9, container = container, durationMs = 9_300_000
+    )
+
+    private fun film(id: String, title: String, genres: String? = "Science Fiction, Adventure") = MediaItemEntity(
+        id = id, type = MediaType.MOVIE, title = title, year = 2021, parentFolderId = "films", genres = genres,
+        overview = "Paul Atreides. ".repeat(40)
+    )
+
+    private fun showFilm(
+        related: List<MediaItemEntity>,
+        positionMs: Long = 600_000,
+        plays: MutableList<Long> = mutableListOf(),
+        opened: MutableList<String> = mutableListOf()
+    ) {
+        // The tallest page: a two-line title, two copies and both buttons.
+        val movie = film("dune", "Dune Part One and the Very Long Subtitle of the Extended Edition")
+        rule.setContent {
+            DriveCinemaTheme(isTv = true) {
+                focusManager = LocalFocusManager.current
+                TvMovieDetailsScreen(
+                    movie,
+                    progress = PlaybackProgressEntity(mediaItemId = "dune", positionMs = positionMs, durationMs = 9_300_000),
+                    onPlayClick = { plays += it },
+                    copies = listOf(copy(SourceKind.HOST, 1080, "MKV"), copy(SourceKind.DRIVE, 720, "MP4")),
+                    related = related.map { TitleCard(it) },
+                    onRelatedClick = { opened += it.movie!!.id }
+                )
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    private fun isShelfCard(id: String) = hasTestTag("tv_home_card_${TitleKeys.film(id)}")
+
+    @Test
+    fun theRelatedShelfPeeksInAndDownGoesThroughTheCopiesToIt() {
+        val opened = mutableListOf<String>()
+        showFilm(listOf(film("two", "Dune Part Two"), film("arrival", "Arrival")), opened = opened)
+        val two = rule.onNode(isShelfCard("two"))
+        val start = rule.onNodeWithTag("details_play").getUnclippedBoundsInRoot().top
+
+        rule.onNodeWithTag("details_play").assertIsFocused()
+        move(FocusDirection.Right)
+        rule.onNodeWithTag("details_start_over").assertIsFocused()
+        move(FocusDirection.Down)
+        rule.onNodeWithTag("movie_copy_0").assertIsFocused().assertIsDisplayed()
+        move(FocusDirection.Down)
+        rule.onNodeWithTag("movie_copy_1").assertIsFocused().assertIsDisplayed()
+        move(FocusDirection.Down)
+        two.assertIsFocused()
+        val card = two.getUnclippedBoundsInRoot()
+        assertTrue("card at ${card.top}..${card.bottom}", card.top >= 0.dp && card.bottom <= 540.dp)
+
+        two.performClick()
+        assertEquals(listOf("two"), opened)
+        repeat(3) { move(FocusDirection.Up) }
+        rule.onNodeWithTag("details_play").assertIsFocused()
+        assertEquals("the page is back at its top", start, rule.onNodeWithTag("details_play").getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun aStartedFilmCanResumeOrStartOverAndShowsTheCopysRuntime() {
+        val plays = mutableListOf<Long>()
+        showFilm(emptyList(), plays = plays)
+
+        rule.onNodeWithText("2021 · 2h 35m · ", substring = true).assertExists()
+        rule.onNodeWithTag("details_play").performClick()
+        rule.onNodeWithTag("details_start_over").performClick()
+        assertEquals(listOf(600_000L, START_OVER_POSITION_MS), plays)
+    }
+
+    @Test
+    fun aNewFilmWithNothingRelatedListsItsCopies() {
+        showFilm(emptyList(), positionMs = 0)
+
+        rule.onNodeWithTag("details_play").assertTextEquals("Play")
+        rule.onNodeWithTag("details_start_over").assertDoesNotExist()
+        rule.onNodeWithTag("movie_related").assertDoesNotExist()
+        rule.onNodeWithTag("movie_copy_0").assertIsDisplayed()
+        rule.onNodeWithTag("movie_copy_1").assertIsDisplayed().assertTextEquals("Drive", "720p · MP4")
     }
 }

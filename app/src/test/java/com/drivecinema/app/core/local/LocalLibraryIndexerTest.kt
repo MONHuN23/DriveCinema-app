@@ -10,12 +10,18 @@ import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.database.entity.SourceKind
+import com.drivecinema.app.core.metadata.TmdbClient
+import com.drivecinema.app.core.sync.DriveLibrarySyncEngine
+import com.drivecinema.app.core.sync.FolderQueueCrawler
 import com.drivecinema.app.ui.player.PlaybackResolver
 import com.drivecinema.app.ui.player.PlaybackSource
 import com.drivecinema.app.ui.player.ResolvedPlayback
-import com.drivecinema.app.ui.setup.DuplicateReviews
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,7 +72,7 @@ class LocalLibraryIndexerTest {
 
         val result = indexer.indexFolder(tree)
 
-        assertEquals(LocalIndexResult(videosFound = 1, linkedToExisting = 0, addedAsNew = 1, possibleDuplicates = 0), result)
+        assertEquals(LocalIndexResult(videosFound = 1, linkedToExisting = 0, addedAsNew = 1, possibleDuplicates = 0, films = 1), result)
         val item = visibleMovies().single()
         assertEquals("Arrival", item.title)
         assertTrue(item.id.startsWith(LocalLibraryIndexer.LOCAL_ID_PREFIX))
@@ -122,7 +128,7 @@ class LocalLibraryIndexerTest {
 
         val result = indexer.indexFolder(tree)
 
-        assertEquals(LocalIndexResult(1, 0, 1, 0), result)
+        assertEquals(LocalIndexResult(1, 0, 1, 0, films = 1), result)
     }
 
     @Test
@@ -220,8 +226,9 @@ class LocalLibraryIndexerTest {
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity("drive_dune", 10_000L, 9_000_000L, lastWatchedAt = 1L))
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity(key, 70_000L, 9_000_000L, lastWatchedAt = 2L))
 
-        val review = DuplicateReviews.load(sourceDao).single()
+        val review = DuplicateReviews.load(sourceDao, db.mediaDao()).single()
         assertEquals("Dune.mkv", review.fileName)
+        assertEquals("Films", review.folder)
         assertEquals("Dune (2021)", review.candidates.single().label)
 
         sourceDao.confirmSameTitle(review.sourceKey, "drive_dune")
@@ -245,5 +252,121 @@ class LocalLibraryIndexerTest {
 
         assertTrue("Known sources are not re-queued on rescan", sourceDao.getPendingMatches().isEmpty())
         assertEquals(2, visibleMovies().size)
+    }
+
+    /** FEAT-020: the folder's name links a copy to its Drive title, whatever the file is called. */
+    @Test
+    fun aFilmFolderNamesTheCopyInIt() = runBlocking {
+        driveMovies(movie("drive_ted", "Ted", 2012))
+        fake.file("Films/Ted (2012)/xyz-final.mkv")
+
+        assertEquals(1, indexer.indexFolder(tree).linkedToExisting)
+        assertEquals(listOf("drive_ted"), visibleMovies().map { it.id })
+    }
+
+    /** FEAT-020: a film indexed by its file name before is matched again by its folder; its watch history stays. */
+    @Test
+    fun aFilmReadDifferentlyNowIsMatchedAgainAndKeepsItsProgress() = runBlocking {
+        fake.file("Films/Ted (2012)/xyz-final.mkv").file("Films/Heat (1995).mkv")
+        indexer.indexFolder(tree)
+        val key = localKey("Films/Ted (2012)/xyz-final.mkv")
+        val id = LocalLibraryIndexer.localId(key)
+        // As an older version left it: the file's name, with a wrong match.
+        mediaDao.insertMediaItem(mediaDao.getMediaItemById(id)!!.copy(title = "Xyz Final", year = null, tmdbId = 7, posterPath = "/wrong.jpg"))
+        val heatId = LocalLibraryIndexer.localId(localKey("Films/Heat (1995).mkv"))
+        mediaDao.insertMediaItem(mediaDao.getMediaItemById(heatId)!!.copy(tmdbId = 949, posterPath = "/heat.jpg"))
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity(key, 5_000, 10_000, false, 1))
+
+        indexer.indexFolder(tree)
+
+        val ted = mediaDao.getMediaItemById(id)!!
+        assertEquals("Ted" to 2012, ted.title to ted.year)
+        assertEquals(null, ted.tmdbId)
+        assertFalse(ted.isDeleted)
+        assertEquals(5_000L, sourceDao.getLatestProgressForItem(id)?.positionMs)
+        assertEquals("an unchanged film keeps its match", 949, mediaDao.getMediaItemById(heatId)!!.tmdbId)
+    }
+
+    /** FEAT-021: an episode an older version read as episode 1 gets its number, and TMDB is asked again; progress stays. */
+    @Test
+    fun anEpisodeReadDifferentlyNowIsRenumberedAndKeepsItsProgress() = runBlocking {
+        fake.file("Series/Dark/Season 01/s01sdsndns05.mkv").file("Series/Dark/Season 01/Dark S01E02.mkv")
+        indexer.indexFolder(tree)
+        val key = localKey("Series/Dark/Season 01/s01sdsndns05.mkv")
+        val id = LocalLibraryIndexer.localId(key)
+        val stored = mediaDao.getMediaItemById(id)!!
+        assertEquals(5, stored.episodeNumber)
+        // As an older version left it, matched on TMDB as episode 1.
+        mediaDao.insertMediaItem(stored.copy(episodeNumber = 1, title = "Secrets", overview = "Episode 1's", backdropPath = "/1.jpg"))
+        val series = mediaDao.getSeriesById(stored.seriesId!!)!!
+        mediaDao.insertSingleSeries(series.copy(tmdbId = 70523, posterPath = "/dark.jpg"))
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity(key, 5_000, 10_000, false, 1))
+
+        indexer.indexFolder(tree)
+
+        val renumbered = mediaDao.getMediaItemById(id)!!
+        assertEquals(5, renumbered.episodeNumber)
+        assertEquals("Episode 5", renumbered.title)
+        assertEquals(null, renumbered.overview)
+        assertFalse(renumbered.isDeleted)
+        assertEquals(series.copy(tmdbId = null, posterPath = "/dark.jpg"), mediaDao.getSeriesById(series.id))
+        assertEquals(5_000L, sourceDao.getLatestProgressForItem(id)?.positionMs)
+    }
+
+    /** BUG-021: every scan put "Episode 2" back over TMDB's title, and nothing asked TMDB again. */
+    @Test
+    fun aRescanKeepsTheEpisodeTitleFromTmdb() = runBlocking {
+        fake.file("Series/Dark/Season 01/Dark S01E02.mkv")
+        indexer.indexFolder(tree)
+        val id = LocalLibraryIndexer.localId(localKey("Series/Dark/Season 01/Dark S01E02.mkv"))
+        mediaDao.insertMediaItem(mediaDao.getMediaItemById(id)!!.copy(title = "Lies", overview = "Jonas."))
+
+        indexer.indexFolder(tree)
+
+        assertEquals("Lies", mediaDao.getMediaItemById(id)!!.title)
+    }
+
+    /** BUG-032: a new local season of a series matched earlier kept "Episode 1", without picture or description. */
+    @Test
+    fun newLocalEpisodesOfAMatchedSeriesAreAskedForOnce() = runBlocking {
+        val show = SeriesEntity("show", "Solar Opposites", year = 2020, tmdbId = 97645, posterPath = "/p.jpg", originalLanguage = "en")
+        val pilot = MediaItemEntity("d1", MediaType.EPISODE, "Pilot", parentFolderId = "s1", seriesId = "show", seasonNumber = 1, episodeNumber = 1, overview = "They land.")
+        mediaDao.replaceVisibleLibrary(emptyList(), listOf(show), listOf(pilot), libraryRootId = "driveRoot")
+        mediaDao.insertSingleSeries(show)
+        mediaDao.insertMediaItem(pilot)
+        fake.file("Series/Solar Opposites/Season 03/Solar Opposites S03E01.mkv")
+        val key = localKey("Series/Solar Opposites/Season 03/Solar Opposites S03E01.mkv")
+        db.playbackProgressDao().saveProgress(PlaybackProgressEntity(key, 5_000, 10_000, false, 1))
+        val tmdb = MockWebServer()
+        tmdb.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
+                "/3/search/tv" -> MockResponse().setBody("""{"results":[{"id":97645,"name":"Solar Opposites","first_air_date":"2020-05-08","poster_path":"/p.jpg","original_language":"en"}]}""")
+                "/3/tv/97645/season/3" -> MockResponse().setBody("""{"episodes":[{"episode_number":1,"name":"The Extremity Triangulator","overview":"Korvo.","still_path":"/s3.jpg"}]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        tmdb.start()
+        try {
+            val engine = DriveLibrarySyncEngine(
+                FolderQueueCrawler(), mediaDao, db.syncMetadataDao(),
+                TmdbClient(apiKey = "test-key", baseUrl = tmdb.url("/3").toString())
+            )
+            indexer.indexFolder(tree)
+            assertEquals("/p.jpg", mediaDao.getSeriesById("show")!!.posterPath)
+            engine.enrichExistingCatalog()
+
+            val episode = mediaDao.getMediaItemById(LocalLibraryIndexer.localId(key))!!
+            assertEquals(listOf("The Extremity Triangulator", "Korvo.", "/s3.jpg"), listOf(episode.title, episode.overview, episode.backdropPath))
+            assertEquals("Pilot", mediaDao.getMediaItemById("d1")!!.title)
+            assertEquals(97645, mediaDao.getSeriesById("show")!!.tmdbId)
+            assertEquals(5_000L, sourceDao.getLatestProgressForItem(episode.id)?.positionMs)
+
+            val asked = tmdb.requestCount
+            indexer.indexFolder(tree)
+            engine.enrichExistingCatalog()
+            assertEquals("a scan without new episodes asks nothing", asked, tmdb.requestCount)
+        } finally {
+            tmdb.shutdown()
+        }
     }
 }

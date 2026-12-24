@@ -12,7 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Task R.1: a small TMDB on MockWebServer for the naming helper's tests: `/search/tv`, `/search/movie` (a show matches
  * when every word of the query is in its name or one of its other names; results in popularity order; the year
- * filters), `/tv/{id}` (season list), `/tv/{id}/season/{n}` and no episode groups. Shaped like TMDB's real shows.
+ * filters), `/tv/{id}` (season list), `/tv/{id}/season/{n}` (in Hungarian too) and episode groups. Shaped like TMDB's
+ * real shows.
  */
 class FakeTmdb : AutoCloseable {
 
@@ -28,10 +29,18 @@ class FakeTmdb : AutoCloseable {
         val seasons: List<Season>,
         val otherNames: List<String> = emptyList(),
         /** F-48: an entry someone has only started: no genres (no show here has a poster). */
-        val bare: Boolean = false
+        val bare: Boolean = false,
+        /** Production-type episode groups by name; each: a group's name to its episodes, in order. */
+        val groups: Map<String, List<Pair<String, List<TmdbEpisode>>>> = emptyMap(),
+        val hungarianName: String? = null,
+        /** The episodes' Hungarian titles by (season, episode); the others get "5. epizód", as on TMDB. */
+        val hungarian: Map<Pair<Int, Int>, String> = emptyMap()
     )
 
-    data class Film(val id: Int, val title: String, val released: String)
+    data class Film(
+        val id: Int, val title: String, val released: String,
+        val hungarianTitle: String? = null, val originalTitle: String = title, val minutes: Int = 0
+    )
 
     val server = MockWebServer()
     /** Most popular first, as TMDB sorts search results. */
@@ -46,7 +55,10 @@ class FakeTmdb : AutoCloseable {
                 val url = request.requestUrl!!
                 val path = url.encodedPath.removePrefix("/3")
                 paths += path
-                val body = answer(path, url.queryParameter("query"), url.queryParameter("first_air_date_year") ?: url.queryParameter("year"))
+                val body = answer(
+                    path, url.queryParameter("query"), url.queryParameter("first_air_date_year") ?: url.queryParameter("year"),
+                    hungarian = url.queryParameter("language") == "hu-HU"
+                )
                 return body?.let { MockResponse().setBody(it.toString()) } ?: MockResponse().setResponseCode(404)
             }
         }
@@ -58,13 +70,20 @@ class FakeTmdb : AutoCloseable {
     override fun close() = server.shutdown()
 
     private fun words(text: String) =
-        text.lowercase().replace("&", " and ").split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        EpisodeTitleMatcher.fold(text).replace("&", " and ").split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
 
     private fun found(query: String, names: List<String>) = names.any { words(it).containsAll(words(query)) }
 
-    private fun answer(path: String, query: String?, year: String?): JSONObject? {
+    private fun episode(show: Show, episode: TmdbEpisode, hungarian: Boolean) =
+        JSONObject().put("season_number", episode.seasonNumber).put("episode_number", episode.episodeNumber)
+            .put("name", if (hungarian) show.hungarian[episode.key] ?: "${episode.episodeNumber}. epizód" else episode.name)
+            .put("air_date", episode.airDate ?: "").put("runtime", (episode.runtimeSeconds ?: 0) / 60)
+
+    private fun answer(path: String, query: String?, year: String?, hungarian: Boolean): JSONObject? {
         val tv = Regex("""/tv/(\d+)""").matchEntire(path)
         val season = Regex("""/tv/(\d+)/season/(\d+)""").matchEntire(path)
+        val groups = Regex("""/tv/(\d+)/episode_groups""").matchEntire(path)
+        val group = Regex("""/tv/episode_group/(\d+)-(.+)""").matchEntire(path)
         return when {
             path == "/search/tv" -> JSONObject().put("results", JSONArray(
                 shows.filter { found(query!!, listOf(it.name) + it.otherNames) && (year == null || it.firstAired.startsWith(year)) }
@@ -79,26 +98,40 @@ class FakeTmdb : AutoCloseable {
                     }
             ))
             path == "/search/movie" -> JSONObject().put("results", JSONArray(
-                films.filter { found(query!!, listOf(it.title)) && (year == null || it.released.startsWith(year)) }
-                    .map { JSONObject().put("id", it.id).put("title", it.title).put("release_date", it.released) }
+                films.filter { found(query!!, listOfNotNull(it.title, it.hungarianTitle, it.originalTitle)) && (year == null || it.released.startsWith(year)) }
+                    .map { film(it, hungarian) }
             ))
+            path.startsWith("/movie/") -> films.firstOrNull { path == "/movie/${it.id}" }?.let { film(it, hungarian).put("runtime", it.minutes) }
             tv != null -> show(tv.groupValues[1])?.let { show ->
-                JSONObject().put("name", show.name).put("seasons", JSONArray(show.seasons.map {
+                JSONObject().put("id", show.id).put("name", show.hungarianName?.takeIf { hungarian } ?: show.name).put("seasons", JSONArray(show.seasons.map {
                     JSONObject().put("season_number", it.number).put("name", it.name)
                         .put("episode_count", it.episodes.size).put("air_date", it.airDate ?: "")
                 }))
             }
-            season != null -> show(season.groupValues[1])?.seasons?.firstOrNull { it.number == season.groupValues[2].toInt() }
-                ?.let { s ->
-                    JSONObject().put("episodes", JSONArray(s.episodes.map {
-                        JSONObject().put("season_number", it.seasonNumber).put("episode_number", it.episodeNumber)
-                            .put("name", it.name).put("air_date", it.airDate ?: "")
+            season != null -> show(season.groupValues[1])?.let { show ->
+                show.seasons.firstOrNull { it.number == season.groupValues[2].toInt() }?.let { s ->
+                    JSONObject().put("episodes", JSONArray(s.episodes.map { episode(show, it, hungarian) }))
+                }
+            }
+            groups != null -> JSONObject().put("results", JSONArray(show(groups.groupValues[1])?.groups.orEmpty().map { (name, seasons) ->
+                JSONObject().put("id", "${groups.groupValues[1]}-$name").put("name", name).put("type", 6).put("group_count", seasons.size)
+            }))
+            group != null -> show(group.groupValues[1])?.let { show ->
+                show.groups[group.groupValues[2]]?.let { seasons ->
+                    JSONObject().put("groups", JSONArray(seasons.mapIndexed { i, (name, episodes) ->
+                        JSONObject().put("name", name).put("order", i).put("episodes", JSONArray(episodes.mapIndexed { order, it ->
+                            // As on TMDB: the episode's own numbers, no length.
+                            episode(show, it.copy(runtimeSeconds = null), false).put("order", order)
+                        }))
                     }))
                 }
-            path.endsWith("/episode_groups") -> JSONObject().put("results", JSONArray())
+            }
             else -> null
         }
     }
+
+    private fun film(film: Film, hungarian: Boolean) = JSONObject().put("id", film.id)
+        .put("title", film.hungarianTitle?.takeIf { hungarian } ?: film.title).put("original_title", film.originalTitle).put("release_date", film.released)
 
     private fun show(id: String) = shows.firstOrNull { it.id.toString() == id }
 
@@ -182,8 +215,28 @@ class FakeTmdb : AutoCloseable {
         val bareThousandYearBloodWar = Show(340620, "Bleach: Thousand-Year Blood War", "2022-10-10", animated = false,
             bare = true, seasons = listOf(Season(1, "Season 1", weekly(1, 1..1, "2022-10-10") { "S1.E1 · The Blood Warfare" })))
 
+        /**
+         * TMDB has all of Jujutsu Kaisen in season 1; its real seasons (24, 23 and 12 episodes) are in the episode group
+         * "Seasons", next to one with fewer (BUG-025; the groups as on TMDB in December 2026).
+         */
+        val jujutsuKaisen: Show = run {
+            val all = listOf(24 to "2020-10-03", 23 to "2023-07-06", 12 to "2026-01-08").fold(emptyList<TmdbEpisode>()) { before, (size, start) ->
+                before + weekly(1, before.size + 1..before.size + size, start) { "JJK $it" }.map { it.copy(runtimeSeconds = 24 * 60) }
+            }
+            val specials = weekly(0, 1..5, "2021-06-01") { "JJK special $it" }
+            Show(95479, "Jujutsu Kaisen", "2020-10-03", animated = true,
+                seasons = listOf(Season(0, "Specials", specials), Season(1, "Season 1", all)),
+                groups = mapOf(
+                    "Italian Parts" to listOf("Parte 1" to all.take(40), "Parte 2" to all.drop(40)),
+                    "Seasons" to listOf(
+                        "Specials" to specials, "Season 1" to all.take(24), "Season 2" to all.subList(24, 47),
+                        "Season 3: Part 1" to all.drop(47)
+                    )
+                ))
+        }
+
         fun library() = FakeTmdb().apply {
-            shows += listOf(breakingBad, tedLasso, ted, onePieceLiveAction, onePiece, bleach)
+            shows += listOf(breakingBad, tedLasso, ted, onePieceLiveAction, onePiece, bleach, jujutsuKaisen)
             films += listOf(
                 Film(214756, "Ted 2", "2015-06-25"), Film(72105, "Ted", "2012-06-29"),
                 Film(335984, "Blade Runner 2049", "2017-10-04"), Film(78, "Blade Runner", "1982-06-25"),

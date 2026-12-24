@@ -17,15 +17,13 @@ object AppIcons {
     val Replay by icon("Replay", P.REPLAY)
     val SkipNext by icon("SkipNext", P.SKIP_NEXT)
     val SkipPrevious by icon("SkipPrevious", P.SKIP_PREVIOUS)
-    val VolumeUp by icon("VolumeUp", P.VOLUME_UP)
-    val VolumeOff by icon("VolumeOff", P.VOLUME_OFF)
-    val Fullscreen by icon("Fullscreen", P.FULLSCREEN)
-    val FullscreenExit by icon("FullscreenExit", P.FULLSCREEN_EXIT)
     val Subtitles by icon("Subtitles", P.SUBTITLES)
+    val VolumeOff by icon("VolumeOff", P.VOLUME_OFF)
     val Audiotrack by icon("Audiotrack", P.AUDIOTRACK)
     val ArrowBack by icon("ArrowBack", P.ARROW_BACK)
     val ExpandMore by icon("ExpandMore", P.EXPAND_MORE)
     val Search by icon("Search", P.SEARCH)
+    val History by icon("History", P.HISTORY)
     val Refresh by icon("Refresh", P.REFRESH)
     val Add by icon("Add", P.ADD)
     val Check by icon("Check", P.CHECK)
@@ -35,7 +33,6 @@ object AppIcons {
     val Folder by icon("Folder", P.FOLDER)
     val Storage by icon("Storage", P.STORAGE)
     val CloudUpload by icon("CloudUpload", P.CLOUD_UPLOAD)
-    val WifiTethering by icon("WifiTethering", P.WIFI_TETHERING)
     val DesktopWindows by icon("DesktopWindows", P.DESKTOP_WINDOWS)
     val HelpOutline by icon("HelpOutline", P.HELP_OUTLINE)
     val Logout by icon("Logout", P.LOGOUT)
@@ -52,10 +49,8 @@ object AppIcons {
     // Milestone P
     val ChevronRight by icon("ChevronRight", P.CHEVRON_RIGHT)
     val Info by icon("Info", P.INFO)
-    val Settings by icon("Settings", P.SETTINGS)
     val SwapHoriz by icon("SwapHoriz", P.SWAP_HORIZ)
     val Smartphone by icon("Smartphone", P.SMARTPHONE)
-    val Edit by icon("Edit", P.EDIT)
     val DeleteOutline by icon("DeleteOutline", P.DELETE_OUTLINE)
     val Lock by icon("Lock", P.LOCK)
     val Wifi by icon("Wifi", P.WIFI)
@@ -67,6 +62,12 @@ object AppIcons {
     val InsertDriveFile by icon("InsertDriveFile", P.INSERT_DRIVE_FILE)
     // The phone folder picker's overflow menu
     val MoreVert by icon("MoreVert", P.MORE_VERT)
+    // Lists
+    val Bookmark by icon("Bookmark", P.BOOKMARK)
+    val BookmarkBorder by icon("BookmarkBorder", P.BOOKMARK_BORDER)
+    val Collection by icon("Collection", P.COLLECTION)
+    val Edit by icon("Edit", P.EDIT)
+    val Clock by icon("Clock", P.CLOCK)
 }
 
 /** Built on first use; tinted by `Icon`, so the fill colour here doesn't matter. */

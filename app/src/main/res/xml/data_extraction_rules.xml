@@ -2,10 +2,16 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="auth_credentials.enc" />
+        <exclude domain="file" path="paired_hosts.enc" />
+        <exclude domain="file" path="linked_tvs.enc" />
+        <exclude domain="file" path="linked_phones.enc" />
         <exclude domain="sharedpref" path="drivecinema_local_storage.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="auth_credentials.enc" />
+        <exclude domain="file" path="paired_hosts.enc" />
+        <exclude domain="file" path="linked_tvs.enc" />
+        <exclude domain="file" path="linked_phones.enc" />
         <exclude domain="sharedpref" path="drivecinema_local_storage.xml" />
     </device-transfer>
 </data-extraction-rules>

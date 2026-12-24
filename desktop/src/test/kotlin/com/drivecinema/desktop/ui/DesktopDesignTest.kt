@@ -37,12 +37,13 @@ class DesktopDesignTest {
         assertEquals(DesktopColors.SurfaceSelected, desktopButtonColors(DcButtonKind.Secondary, hovered = true).container)
         assertEquals(Color.Transparent, desktopButtonColors(DcButtonKind.Tertiary, hovered = false).container)
         assertEquals(DesktopColors.TextPrimary, desktopButtonColors(DcButtonKind.Tertiary, hovered = true).content)
-        assertNotEquals(DesktopColors.Accent, desktopButtonColors(DcButtonKind.Primary, hovered = true).container)
-        assertEquals(DesktopColors.OnAccent, desktopButtonColors(DcButtonKind.Primary, hovered = true).content)
+        assertEquals(Color.White, desktopButtonColors(DcButtonKind.Primary, hovered = false).container)
+        assertNotEquals(Color.White, desktopButtonColors(DcButtonKind.Primary, hovered = true).container)
+        assertEquals(DesktopColors.Background, desktopButtonColors(DcButtonKind.Primary, hovered = true).content)
         assertEquals(DesktopColors.Danger, desktopButtonColors(DcButtonKind.Destructive, hovered = false).content)
 
         val disabled = desktopButtonColors(DcButtonKind.Primary, hovered = true, enabled = false)
-        assertEquals(DesktopColors.Surface, disabled.container)
+        assertEquals(DesktopColors.SurfaceRaised, disabled.container)
         assertEquals(DcTokens.DISABLED_ALPHA, disabled.content.alpha, 0.01f)
     }
 
@@ -53,7 +54,7 @@ class DesktopDesignTest {
             assertNotEquals(DesktopColors.Accent, desktopBannerColors(it).container)
             assertNotEquals(DesktopColors.Accent, desktopBannerColors(it).content)
         }
-        assertEquals(DesktopColors.SurfaceRaised, desktopBannerColors(DcBannerKind.Info).container)
+        assertEquals(DesktopColors.Surface, desktopBannerColors(DcBannerKind.Info).container)
         assertEquals(DesktopColors.Success, desktopStatusColors(DcStatusKind.Success).content)
     }
 

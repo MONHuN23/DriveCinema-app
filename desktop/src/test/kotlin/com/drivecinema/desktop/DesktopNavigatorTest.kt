@@ -55,15 +55,15 @@ class DesktopNavigatorTest {
         navigator.navigate(DesktopScreen.Search)
         navigator.openSection(films)
         assertEquals(listOf(DesktopScreen.Home, films), navigator.backStack.value)
-        assertEquals(films, navigator.section)
+        assertEquals(films, DesktopNavigator.sectionOf(navigator.backStack.value))
 
         navigator.navigate(DesktopScreen.MovieDetails("dune", "Dune"))
-        assertEquals("details opened from Films keep the Films tab", films, navigator.section)
+        assertEquals("details opened from Films keep the Films tab", films, DesktopNavigator.sectionOf(navigator.backStack.value))
         assertTrue(navigator.back())
         assertEquals(films, navigator.current)
         assertTrue(navigator.back())
         assertEquals(DesktopScreen.Home, navigator.current)
-        assertEquals(DesktopScreen.Home, navigator.section)
+        assertEquals(DesktopScreen.Home, DesktopNavigator.sectionOf(navigator.backStack.value))
     }
 
     @Test
@@ -72,6 +72,8 @@ class DesktopNavigatorTest {
         navigator.openSection(DesktopScreen.Browse(BrowseKind.FILMS))
         navigator.openSection(DesktopScreen.Browse(BrowseKind.SERIES))
         assertEquals(listOf(DesktopScreen.Home, DesktopScreen.Browse(BrowseKind.SERIES)), navigator.backStack.value)
+        navigator.openSection(DesktopScreen.MyLists)
+        assertEquals(DesktopScreen.MyLists, DesktopNavigator.sectionOf(navigator.backStack.value))
         navigator.openSection(DesktopScreen.Home)
         assertEquals(listOf<DesktopScreen>(DesktopScreen.Home), navigator.backStack.value)
     }
@@ -88,6 +90,18 @@ class DesktopNavigatorTest {
         assertEquals(series, navigator.current)
     }
 
+    @Test
+    fun thePlayerLeavesToItsPageWithoutOpeningItTwice() {
+        val series = DesktopScreen.SeriesDetails("s", "Show")
+        val fromPage = DesktopNavigator(DesktopScreen.Home).apply { navigate(series); navigate(DesktopScreen.Player("e1", "Show - S1E1")) }
+        fromPage.leaveTo(series)
+        assertEquals(listOf(DesktopScreen.Home, series), fromPage.backStack.value)
+
+        val fromHome = DesktopNavigator(DesktopScreen.Home).apply { navigate(DesktopScreen.Player("e1", "Show - S1E1")) }
+        fromHome.leaveTo(series)
+        assertEquals(listOf(DesktopScreen.Home, series), fromHome.backStack.value)
+    }
+
     /** Task P.6 (D-P3): moving through the settings shell's side list never stacks pages; one Esc returns. */
     @Test
     fun settingsPagesTakeEachOthersPlaceSoOneBackReturnsToTheLibrary() {
@@ -95,12 +109,15 @@ class DesktopNavigatorTest {
         val films = DesktopScreen.Browse(BrowseKind.FILMS)
         navigator.openSection(films)
 
-        navigator.openSettingsPage(DesktopScreen.LocalFolders)
-        navigator.openSettingsPage(DesktopScreen.Sharing)
-        navigator.openSettingsPage(DesktopScreen.Import)
+        navigator.openSettingsPage(DesktopScreen.Folders)
         navigator.openSettingsPage(DesktopScreen.Pcs)
+        navigator.openSettingsPage(DesktopScreen.General)
+        assertEquals(listOf(DesktopScreen.Home, films, DesktopScreen.General), navigator.backStack.value)
+
+        // The Help Center and the naming helper are pages of their own: Back returns to the settings.
         navigator.openSettingsPage(DesktopScreen.SetupGuide("computer-folders"))
-        assertEquals(listOf(DesktopScreen.Home, films, DesktopScreen.SetupGuide("computer-folders")), navigator.backStack.value)
+        navigator.back()
+        assertEquals(DesktopScreen.General, navigator.current)
 
         assertTrue(navigator.back())
         assertEquals(films, navigator.current)
@@ -114,10 +131,10 @@ class DesktopNavigatorTest {
 
         val home = DesktopNavigator(DesktopScreen.Home)
         home.navigate(DesktopScreen.MovieDetails("dune", "Dune"))
-        home.openSettingsPage(DesktopScreen.LocalFolders)
-        home.openSettingsPage(DesktopScreen.LocalFolders)
+        home.openSettingsPage(DesktopScreen.Folders)
+        home.openSettingsPage(DesktopScreen.Folders)
         assertEquals(3, home.backStack.value.size)
-        assertTrue(DesktopScreen.LocalFolders.isSettingsPage)
+        assertTrue(DesktopScreen.Folders.isSettingsPage)
         assertFalse(DesktopScreen.MovieDetails("dune", "Dune").isSettingsPage)
     }
 }

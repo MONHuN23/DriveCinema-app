@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A small in-memory Google Drive on MockWebServer for the import tests: folder listings, folder creation and
- * resumable uploads (308 + Range, Content-Range status queries), with injectable failures.
+ * resumable uploads (308 + Range, Content-Range status queries), new names and folders, with injectable failures.
  */
 class FakeDrive : AutoCloseable {
     data class Item(val id: String, val name: String, val mimeType: String, val parent: String, var bytes: ByteArray? = null)
@@ -26,11 +26,22 @@ class FakeDrive : AutoCloseable {
     val items = CopyOnWriteArrayList<Item>()
     /** "METHOD /path" of every request, for checking that nothing but list/create/upload is ever sent. */
     val calls = CopyOnWriteArrayList<String>()
+    /** The same requests with their queries. */
+    val urls = CopyOnWriteArrayList<okhttp3.HttpUrl>()
+    /** The parts of files that were read. */
+    val ranges = CopyOnWriteArrayList<IntRange>()
     val authorizations = CopyOnWriteArrayList<String?>()
     /** Answers to use instead of the normal ones, for the next requests whose "METHOD /path" starts with the key. */
     val failures = ConcurrentLinkedQueue<Pair<String, MockResponse>>()
     /** When set, a chunk PUT stores only this many bytes and answers 308 (Drive may keep less than was sent). */
     @Volatile var partialChunkLimit: Int? = null
+    /** Some files on Drive have no checksum. */
+    @Volatile var tellsMd5 = true
+    /** The account's space, in bytes; null: unlimited. */
+    @Volatile var limitBytes: Long? = null
+    @Volatile var usedBytes = 0L
+    /** The shared drive the files are in. */
+    @Volatile var sharedDriveId: String? = null
     private val sessions = HashMap<String, Session>()
     private val ids = AtomicInteger()
 
@@ -44,6 +55,7 @@ class FakeDrive : AutoCloseable {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val call = "${request.method} ${request.requestUrl!!.encodedPath}"
                 calls += call
+                urls += request.requestUrl!!
                 authorizations += request.getHeader("Authorization")
                 failures.firstOrNull { call.startsWith(it.first) }?.let { failures.remove(it); return it.second }
                 return synchronized(this@FakeDrive) { handle(request) }
@@ -66,7 +78,7 @@ class FakeDrive : AutoCloseable {
 
     fun file(name: String, parent: String, bytes: ByteArray): String {
         val id = "file${ids.incrementAndGet()}"
-        items += Item(id, name, "video/x-matroska", parent, bytes)
+        items += Item(id, name, if (name.endsWith(".srt")) "application/x-subrip" else "video/x-matroska", parent, bytes)
         return id
     }
 
@@ -91,9 +103,35 @@ class FakeDrive : AutoCloseable {
                 sessions[key] = Session(body.getString("name"), body.getJSONArray("parents").getString(0), request.getHeader("X-Upload-Content-Length")!!.toLong())
                 MockResponse().setHeader("Location", server.url("/upload/session/$key").toString())
             }
+            request.method == "GET" && path == "/drive/v3/about" ->
+                MockResponse().setBody(JSONObject().put("storageQuota", JSONObject().put("usage", "$usedBytes").put("limit", limitBytes?.toString())).toString())
+            request.method == "GET" && path.startsWith("/drive/v3/files/") && url.queryParameter("fields") == "driveId" ->
+                MockResponse().setBody(JSONObject().put("driveId", sharedDriveId).toString())
+            request.method == "GET" && path.startsWith("/drive/v3/files/") -> media(path.substringAfterLast('/'), request)
+            request.method == "PATCH" && path.startsWith("/drive/v3/files/") -> update(path.substringAfterLast('/'), request)
             request.method == "PUT" && path.startsWith("/upload/session/") -> chunk(path.substringAfterLast('/'), request)
             else -> MockResponse().setResponseCode(404)
         }
+    }
+
+    private fun media(id: String, request: RecordedRequest): MockResponse {
+        val bytes = items.firstOrNull { it.id == id }?.bytes ?: return MockResponse().setResponseCode(404)
+        require(request.requestUrl!!.queryParameter("alt") == "media")
+        val (from, to) = Regex("""bytes=(\d+)-(\d+)""").matchEntire(request.getHeader("Range") ?: error("The whole file was asked for"))!!
+            .destructured.toList().map { it.toInt() }
+        ranges += from..to
+        if (from >= bytes.size) return MockResponse().setResponseCode(416)
+        return MockResponse().setResponseCode(206).setBody(okio.Buffer().write(bytes, from, minOf(to + 1, bytes.size) - from))
+    }
+
+    private fun update(id: String, request: RecordedRequest): MockResponse {
+        val index = items.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return MockResponse().setResponseCode(404)
+        val body = JSONObject(request.body.readUtf8())
+        require((body.keySet() - "name").isEmpty()) { "Only the name may be sent: $body" }
+        val item = items[index]
+        request.requestUrl!!.queryParameter("removeParents")?.let { require(it == item.parent) }
+        items[index] = item.copy(name = body.optString("name", item.name), parent = request.requestUrl!!.queryParameter("addParents") ?: item.parent)
+        return MockResponse().setBody(JSONObject().put("id", id).put("name", items[index].name).toString())
     }
 
     private fun list(q: String): MockResponse {
@@ -101,10 +139,12 @@ class FakeDrive : AutoCloseable {
         val name = Regex("""name = '((?:[^'\\]|\\.)*)'""").find(q)?.groupValues?.get(1)?.replace("\\'", "'")?.replace("\\\\", "\\")
         val files = childrenOf(parent).filter { name == null || it.name == name }.map {
             JSONObject().put("id", it.id).put("name", it.name).put("mimeType", it.mimeType)
-                .apply { it.bytes?.let { b -> put("size", b.size.toString()) } }
+                .apply { it.bytes?.let { b -> put("size", b.size.toString()); if (tellsMd5) put("md5Checksum", md5(b)) } }
         }
         return MockResponse().setBody(JSONObject().put("files", JSONArray(files)).toString())
     }
+
+    private fun md5(bytes: ByteArray) = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("MD5").digest(bytes))
 
     private fun chunk(key: String, request: RecordedRequest): MockResponse {
         val session = sessions[key] ?: return MockResponse().setResponseCode(404)

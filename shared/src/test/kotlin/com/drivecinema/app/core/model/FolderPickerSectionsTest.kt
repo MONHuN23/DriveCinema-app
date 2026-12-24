@@ -1,12 +1,11 @@
 package com.drivecinema.app.core.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** UI polish: the phone picker's search and its folded "Shared with you" section. */
+/** UI polish: the picker's search and the folder it starts on. */
 class FolderPickerSectionsTest {
 
     private val sections = FolderPickerSections.from(
@@ -24,7 +23,6 @@ class FolderPickerSectionsTest {
 
         assertEquals(listOf("m1"), found.mine.map { it.id })
         assertEquals(listOf("s2"), found.shared.map { it.id })
-        assertEquals(2, found.total)
     }
 
     @Test
@@ -39,14 +37,19 @@ class FolderPickerSectionsTest {
     }
 
     @Test
-    fun sharedStaysFoldedWhenYouHaveFoldersOfYourOwn() {
-        assertFalse(sections.sharedStartsExpanded(currentFolderId = null))
-        assertFalse(sections.sharedStartsExpanded(currentFolderId = "m1"))
+    fun searchMatchesWithoutAccentsAndBySharer() {
+        val shared = FolderPickerSections(
+            mine = emptyList(),
+            shared = listOf(DriveFolder("t", "1. Tanulási szokásrendszer", ownedByMe = false, ownerName = "Dorner"))
+        )
+        assertEquals(listOf("t"), shared.filter("TANULASI").shared.map { it.id })
+        assertEquals(listOf("t"), shared.filter("dorner").shared.map { it.id })
     }
 
     @Test
-    fun sharedOpensWhenTheCurrentLibraryIsSharedOrYouHaveNothingElse() {
-        assertTrue(sections.sharedStartsExpanded(currentFolderId = "s2"))
-        assertTrue(FolderPickerSections(mine = emptyList(), shared = sections.shared).sharedStartsExpanded(null))
+    fun startsOnTheLibraryInUseThenOnTheRecommendedFolder() {
+        assertEquals("s1", sections.suggested(currentFolderId = "s1")?.id)
+        assertEquals("m1", sections.suggested(currentFolderId = null)?.id)
+        assertEquals(null, FolderPickerSections(emptyList(), sections.shared).suggested(currentFolderId = null))
     }
 }

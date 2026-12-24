@@ -54,7 +54,10 @@ class NamingGuide(
         /** For [Layout.ARC_FOLDER], whether that folder finds the show (same meaning as [SeriesPlan.folderFindsShow]). */
         val folderFindsShow: Boolean?,
         val rows: List<Row>
-    )
+    ) {
+        /** One, except for an arc with several broadcast parts. */
+        val seasonFolders: List<String> get() = rows.map { it.seasonFolder }.distinct()
+    }
 
     data class FilmPlan(
         val film: TmdbMetadata,
@@ -175,7 +178,7 @@ class NamingGuide(
         seriesFolder: String,
         names: Collection<Pair<String, String>>
     ): Map<Pair<String, String>, TmdbEpisode> {
-        val folderTitle = MediaFilenameParser.parseMovie(seriesFolder).cleanTitle
+        val folderTitle = MediaFilenameParser.parseFolder(seriesFolder).cleanTitle
         val searchTitle = TmdbSeriesMatcher.withoutAnimeTag(folderTitle) ?: folderTitle
         val keys = names.associateWith { (seasonFolder, file) -> SeriesLayout.episodeKey(seasonFolder, file).pair }
         val match = SeriesEpisodeMatcher(source).match(plan.show.tmdbId, plan.show.title, searchTitle, keys.values.distinct())

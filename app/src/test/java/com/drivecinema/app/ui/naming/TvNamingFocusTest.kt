@@ -7,6 +7,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
@@ -16,10 +20,14 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.core.naming.NamingCheckState
 import com.drivecinema.app.core.naming.NamingGuideState
+import com.drivecinema.app.core.naming.NamingLibraryTitle
+import com.drivecinema.app.core.naming.NamingSearchKind
+import com.drivecinema.app.core.naming.NamingTexts
 import com.drivecinema.app.theme.DriveCinemaTheme
 import com.drivecinema.app.ui.details.EpisodeItem
 import com.drivecinema.app.ui.details.SeriesDetailsState
@@ -36,8 +44,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Task R.2 (TV, view-only): the naming helper and the Naming check with the remote. The search field starts focused,
- * a pick focuses its first season, Down walks through a season's rows, Back from a pick focuses the result it came
+ * Task R.2, FEAT-011 (TV, view-only): the naming helper and the Naming check with the remote. The search field starts
+ * focused, a pick focuses its season, Right and Down walk through its episodes, Back from a pick focuses the result it came
  * from; the check starts on its filter; no copy and no episode picking anywhere; Settings and the series page open them.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -60,20 +68,21 @@ class TvNamingFocusTest {
         rule.waitForIdle()
     }
 
-    private fun helper(initial: NamingGuideState): () -> NamingGuideState {
+    private fun helper(initial: NamingGuideState, library: List<NamingLibraryTitle> = emptyList()): () -> NamingGuideState {
         var state by mutableStateOf(initial)
         val actions = NamingHelperActions(
             setQuery = {}, setKind = {}, search = {},
             pickSeries = { calls += "pick"; state = NamingFixtures.picked() },
             pickFilm = {},
             closePick = { calls += "close"; state = state.copy(picked = null) },
-            toggleSeason = { calls += "toggle $it" }, setLayout = { _, _ -> }, retrySeason = {},
+            pickFromLibrary = { calls += "library ${it.title}" },
+            openSeason = { calls += "season $it" }, setLayout = { _, _ -> }, retrySeason = {},
             copy = { calls += "copy" }, back = {}
         )
         rule.setContent {
             DriveCinemaTheme(isTv = true) {
                 focusManager = LocalFocusManager.current
-                NamingHelperScreen(state, actions, isTv = true)
+                NamingHelperScreen(state, actions, isTv = true, library = library)
             }
         }
         rule.waitForIdle()
@@ -87,31 +96,29 @@ class TvNamingFocusTest {
     }
 
     @Test
-    fun theNamesPanelFollowsTheFocusedResultOnceItRests() {
+    fun theResultsShowTheirNamesAndTheLibraryItsTitles() {
         helper(NamingFixtures.searched)
-        // Before any result has the focus: the first one's names.
-        rule.onNodeWithTag("naming_panel_names")
-            .assertTextEquals("Series/One Piece (Anime) (1999)/\n  Season 01/\n    One Piece S01E01.mkv")
-
-        move(FocusDirection.Down)
-        rule.onNodeWithTag("naming_result_s37854").assertIsFocused()
-        move(FocusDirection.Down)
-        rule.onNodeWithTag("naming_result_s111110").assertIsFocused()
-        rule.mainClock.advanceTimeBy(1_000)
-        rule.waitForIdle()
-        rule.onNodeWithTag("naming_panel_names")
-            .assertTextEquals("Series/ONE PIECE (2023)/\n  Season 01/\n    ONE PIECE S01E01.mkv")
-        rule.onNodeWithTag("naming_panel_title").assertTextEquals("ONE PIECE")
-        rule.onNodeWithTag("naming_result_count").assertTextEquals("2 results for “One Piece”")
+        rule.onNodeWithTag("naming_result_count").assertTextEquals("2 results. Pick one to see its folder and episode names.")
+        rule.onNodeWithText("One Piece (Anime) (1999)").assertExists()
+        rule.onNodeWithText("ONE PIECE (2023)").assertExists()
     }
 
     @Test
-    fun aPickFocusesItsFirstSeasonAndBackFocusesTheResultAgain() {
+    fun aTitleFromTheLibraryNeedsNoTyping() {
+        helper(NamingGuideState(), listOf(NamingLibraryTitle(NamingSearchKind.SERIES, 1396, "Breaking Bad", 2008, null), NamingLibraryTitle(NamingSearchKind.FILMS, 1, "Ted", 2012, null)))
+        move(FocusDirection.Down)
+        rule.onNodeWithTag("naming_library_1396").assertIsFocused().performClick()
+        assertEquals(listOf("library Breaking Bad"), calls)
+        rule.onAllNodesWithTag("naming_library_1").assertCountEquals(0)
+    }
+
+    @Test
+    fun aPickFocusesItsSeasonAndBackFocusesTheResultAgain() {
         val state = helper(NamingFixtures.searched)
 
         rule.onNodeWithTag("naming_result_s37854").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("naming_season_1").assertIsFocused()
+        rule.onNodeWithTag("naming_season_22").assertIsFocused()
 
         pressBack()
         assertEquals(listOf("pick", "close"), calls)
@@ -120,27 +127,29 @@ class TvNamingFocusTest {
     }
 
     @Test
-    fun downWalksThroughAnOpenSeasonsRows() {
+    fun seasonsAreOnTheLeftAndDownWalksThroughTheEpisodes() {
         helper(NamingFixtures.picked())
-        rule.onNodeWithTag("naming_season_1").assertIsFocused()
-
-        move(FocusDirection.Down)
         rule.onNodeWithTag("naming_season_22").assertIsFocused()
         move(FocusDirection.Down)
+        rule.onNodeWithTag("naming_season_0").assertIsFocused().performClick()
+        assertEquals(listOf("season 0"), calls)
+        move(FocusDirection.Up)
+        rule.onNodeWithTag("naming_season_22").assertIsFocused()
+
+        move(FocusDirection.Right)
+        rule.onNode(isFocused()).assert(hasTestTagPrefix("naming_row_22_"))
+        repeat(3) { move(FocusDirection.Up) }
         rule.onNodeWithTag("naming_row_22_1086").assertIsFocused()
         move(FocusDirection.Down)
         rule.onNodeWithTag("naming_row_22_1087").assertIsFocused()
         move(FocusDirection.Down)
         rule.onNodeWithTag("naming_row_22_1088").assertIsFocused()
-        move(FocusDirection.Down)
-        rule.onNodeWithTag("naming_season_0").assertIsFocused()
+        move(FocusDirection.Left)
+        rule.onNode(isFocused()).assert(hasTestTagPrefix("naming_season_"))
     }
 
-    @Test
-    fun okOnAHeaderTogglesItsSeason() {
-        helper(NamingFixtures.picked())
-        rule.onNodeWithTag("naming_season_1").assertIsFocused().performClick()
-        assertEquals(listOf("toggle 1"), calls)
+    private fun hasTestTagPrefix(prefix: String) = SemanticsMatcher("test tag starts with $prefix") {
+        it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true
     }
 
     @Test
@@ -171,7 +180,9 @@ class TvNamingFocusTest {
         rule.onNodeWithTag("naming_filter_ALL").assertIsFocused()
 
         move(FocusDirection.Down)
-        rule.onNodeWithTag("naming_file_f3").assertIsFocused()
+        rule.onNodeWithTag("naming_problem_f2").assertIsFocused()
+        move(FocusDirection.Down)
+        rule.onNodeWithTag("naming_problem_f3").assertIsFocused()
         move(FocusDirection.Down)
         rule.onNodeWithTag("naming_check_season_1").assertIsFocused()
         move(FocusDirection.Down)
@@ -187,6 +198,7 @@ class TvNamingFocusTest {
         check(NamingFixtures.checkReady)
         rule.onAllNodesWithContentDescription("Copy", substring = true).assertCountEquals(0)
         rule.onAllNodesWithTag("naming_pick_f3").assertCountEquals(0)
+        rule.onNodeWithText(NamingTexts.TV_PICK).assertExists()
     }
 
     @Test

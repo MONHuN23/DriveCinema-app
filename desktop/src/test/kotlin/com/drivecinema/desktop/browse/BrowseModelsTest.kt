@@ -1,5 +1,6 @@
 package com.drivecinema.desktop.browse
 
+import com.drivecinema.app.core.browse.TitleCard
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaSourceEntity
@@ -10,10 +11,8 @@ import com.drivecinema.app.core.database.entity.SeriesEntity
 import com.drivecinema.app.ui.player.WatchState
 import com.drivecinema.app.core.metadata.MediaInfoFormat
 import com.drivecinema.desktop.library.DesktopDatabase
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -70,12 +69,12 @@ class BrowseModelsTest {
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity("e2", 600_000, 3_000_000, lastWatchedAt = 3))
 
         val home = models.home().first()
-        val films = home.films.associateBy { it.id }
-        assertEquals(WatchState.WATCHED, films.getValue("m-dune").watchState)
-        assertEquals(WatchState.NOT_STARTED, films.getValue("m-alien").watchState)
+        val films = home.films.associateBy { it.key }
+        assertEquals(WatchState.WATCHED, films.getValue("film:m-dune").progress.state)
+        assertEquals(WatchState.NOT_STARTED, films.getValue("film:m-alien").progress.state)
         val dark = home.series.single()
-        assertEquals(WatchState.IN_PROGRESS, dark.watchState)
-        assertEquals("1 of 3 watched", LibraryBrowse.seriesProgressLabel(dark))
+        assertEquals(WatchState.IN_PROGRESS, dark.progress.state)
+        assertEquals("2017 · 1 of 3 watched", dark.caption)
     }
 
     @Test
@@ -111,28 +110,14 @@ class BrowseModelsTest {
     }
 
     @Test
-    fun continueWatchingLeadsToTheFilmOrTheSeries() = runBlocking {
+    fun aSeriesGoesOnWithTheStartedEpisodeOrTheFirstOne() = runBlocking {
+        assertEquals("Play S1E1", TitleCard(series = show).playLabel(models.nextEpisode("s-dark")))
+
         db.playbackProgressDao().saveProgress(PlaybackProgressEntity("e2", 600_000, 3_000_000))
-        db.playbackProgressDao().saveProgress(PlaybackProgressEntity("m-dune", 60_000, 9_960_000))
-        val items = models.home().first().continueWatching.associateBy { it.id }
-
-        assertEquals(BrowseTarget.Series("s-dark", "Dark"), models.target(items.getValue("e2")))
-        assertEquals(BrowseTarget.Movie("m-dune", "Dune Part Two"), models.target(items.getValue("m-dune")))
-    }
-
-    @Test
-    fun searchFindsFilmsAndSeriesAfterDebounce() = runBlocking {
-        val query = MutableStateFlow("")
-        val results = models.search(query)
-        assertTrue(withTimeout(5_000) { results.first() }.isEmpty)
-
-        query.value = " da "
-        val found = withTimeout(5_000) { results.first { it.query == "da" } }
-        assertEquals(listOf("Dark"), found.series.map { it.title })
-        assertTrue(found.movies.isEmpty())
-
-        query.value = "dune"
-        assertEquals(listOf("Dune Part Two"), withTimeout(5_000) { results.first { it.query == "dune" } }.movies.map { it.title })
+        val next = models.nextEpisode("s-dark")!!
+        assertEquals("e2" to "Lies", next.id to next.episodeTitle)
+        assertEquals("Resume S1E2", TitleCard(series = show).playLabel(next))
+        assertNull(models.nextEpisode("missing"))
     }
 
     @Test
@@ -170,13 +155,5 @@ class BrowseModelsTest {
         assertEquals(300_000L, progress.getValue("e1").positionMs)
         assertTrue(progress.getValue("e2").isCompleted)
         assertNull(progress["e3"])
-    }
-
-    @Test
-    fun runtimeFormatting() {
-        assertEquals("2h 46m", BrowseModels.formatRuntime(9960))
-        assertEquals("45m", BrowseModels.formatRuntime(2700))
-        assertNull(BrowseModels.formatRuntime(null))
-        assertNull(BrowseModels.formatRuntime(30))
     }
 }

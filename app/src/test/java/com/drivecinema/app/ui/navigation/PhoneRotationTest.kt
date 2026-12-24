@@ -7,10 +7,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import com.drivecinema.app.ui.search.SearchViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -32,12 +31,11 @@ class PhoneRotationTest {
     @Test
     fun rotationOnDetailsKeepsThePageAndTheSearchTabUnderIt() {
         val navigator = AppNavigator(listOf(Screen.Home))
-        val searchViewModel = SearchViewModel(NavTestLibrary.mediaDao(), debounceMs = 0L)
         val restoration = StateRestorationTester(rule)
-        restoration.setContent { NavTestLibrary.Screens(navigator, isTv = false, searchViewModel = searchViewModel) }
+        restoration.setContent { NavTestLibrary.Screens(navigator, isTv = false) }
         rule.onAllNodes(hasText("Search") and hasClickAction()).onFirst().performClick()
         rule.onNode(hasSetTextAction()).performTextInput("Dun")
-        rule.waitForIdle()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Dune") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodes(hasText("Dune") and hasClickAction()).onFirst().performClick()
         rule.waitForIdle()
 
@@ -45,7 +43,7 @@ class PhoneRotationTest {
 
         val dune = Screen.MovieDetails(NavTestLibrary.movie("Dune").id)
         assertEquals(dune, navigator.current)
-        rule.onNodeWithText("Play Movie", substring = true).assertExists()
+        rule.onNodeWithTag("details_play").assertExists()
         rule.runOnIdle { navigator.back() }
         rule.onNode(hasSetTextAction()).assert(hasText("Dun"))    // the Search tab, not Home's
     }

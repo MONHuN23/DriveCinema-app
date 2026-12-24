@@ -4,6 +4,8 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.drivecinema.app.core.database.DriveCinemaDatabase
 import com.drivecinema.app.core.database.DriveCinemaSchemaSteps
+import com.drivecinema.app.core.database.entity.ImportState
+import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import com.drivecinema.app.core.database.entity.SourceKind
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -86,7 +88,7 @@ class DesktopMigrationTest {
         val db = DesktopDatabase.open(dir)
         try {
             assertWatchHistoryIntact(db)
-            assertNull(db.importQueueDao().nextQueued("any-library"))
+            assertTrue(db.importQueueDao().withState(ImportState.QUEUED).isEmpty())
         } finally {
             db.close()
         }
@@ -113,6 +115,45 @@ class DesktopMigrationTest {
             assertNull(copy.isHdr)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun olderVersionsUpgradeWithUnknownDetailsAndIntactHistory() = runBlocking {
+        // FEAT-001: the matches and the watch history stay as they were; the origin starts as unknown (null).
+        // M5: so do a film's collection and release date, and there are no lists.
+        for (from in listOf(2, 5, 6)) {
+            dbFile.delete()
+            createDatabaseFromSchema(from)
+            seedRawRows()
+            BundledSQLiteDriver().open(dbFile.absolutePath).use { raw ->
+                raw.execSQL("UPDATE media_items SET tmdbId = 157336, genres = 'Drama' WHERE id = 'm1'")
+                raw.execSQL("INSERT INTO series (id, title, tmdbId, genres) VALUES ('s1', 'One Piece', 37854, 'Animation')")
+            }
+
+            val db = DesktopDatabase.open(dir)
+            try {
+                assertWatchHistoryIntact(db)
+                assertEquals(
+                    PlaybackProgressEntity("m1", positionMs = 120_000, durationMs = 7_200_000, isCompleted = false, lastWatchedAt = 1000),
+                    db.playbackProgressDao().getProgress("m1")
+                )
+                val film = db.mediaDao().getMediaItemById("m1")!!
+                assertEquals(157336, film.tmdbId)
+                assertEquals("Drama", film.genres)
+                assertNull(film.originalLanguage)
+                assertNull(film.originCountry)
+                assertNull(film.collectionId)
+                assertEquals("asked for its collection", listOf("m1"), db.mediaDao().getMoviesWithoutDetails().map { it.id })
+                assertEquals("no lists yet", 0, db.userListDao().allLists().size + db.userListDao().allItems().size)
+                val show = db.mediaDao().getSeriesById("s1")!!
+                assertEquals(37854, show.tmdbId)
+                assertNull(show.originalLanguage)
+                assertNull(show.originCountry)
+                assertNull("the file is at this version", DesktopDatabase.newerSchemaVersion(dir))
+            } finally {
+                db.close()
+            }
         }
     }
 

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -109,6 +111,8 @@ fun DcTopBar(
             color = DcColors.Text1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            // A long title (a Help topic's) gets smaller before it is cut off.
+            autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = DcTheme.type.headline.fontSize),
             modifier = Modifier.weight(1f)
         )
         actions()

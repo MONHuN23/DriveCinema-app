@@ -3,8 +3,14 @@ package com.drivecinema.app.ui.settings
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateOf
+import com.drivecinema.app.core.browse.PreviewMode
 import com.drivecinema.app.core.local.LocalFolder
 import com.drivecinema.app.ui.mobile.home.AccountUiState
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 /**
  * Task P.2: the Settings screens' state (was the Account popup's, kept in `MainActivity`). The activity's refresh,
@@ -19,6 +25,8 @@ class SettingsUiState {
     val pendingDuplicateCount = mutableStateOf(0)
     /** Milestone O's "Skip intro" setting; read from its preference each time Settings opens. */
     val skipIntroEnabled = mutableStateOf(true)
+    /** "Previews" (TV); read like the one above. */
+    val previewMode = mutableStateOf(PreviewMode.OFF)
     /** Task I.2: the PCs this device streams from, with their last known status; My PCs' state (Task P.3). */
     val pcs = PcsUiState()
     /** False on a TV whose firmware has no system folder picker (checked once at start). */
@@ -26,6 +34,8 @@ class SettingsUiState {
     /** Milestone Q: "Sync with my devices" and its status line (null shows the caption); `DeviceSyncController` writes them. */
     val deviceSyncEnabled = mutableStateOf(false)
     val deviceSyncStatus = mutableStateOf<String?>(null)
+    /** When the library was last read from Drive on this device, in epoch ms; null when never. */
+    val libraryRefreshedAt = mutableStateOf<Long?>(null)
 }
 
 /** What Settings shows at one moment, built from [SettingsUiState] and the signed-in account. */
@@ -37,9 +47,14 @@ data class SettingsScreenState(
     val localFolderCount: Int = 0,
     val pcSummary: String = pcSummary(emptyList()),
     val skipIntroEnabled: Boolean = true,
+    val previewMode: PreviewMode = PreviewMode.OFF,
     val canAddLocalFolders: Boolean = true,
     val deviceSyncEnabled: Boolean = false,
-    val deviceSyncStatus: String? = null
+    val deviceSyncStatus: String? = null,
+    val filmCount: Int = 0,
+    val seriesCount: Int = 0,
+    /** "Today 21:04" ([refreshedAtText]); null when the library was never read. */
+    val libraryRefreshedAt: String? = null
 )
 
 /** What the Settings and Local folders screens ask of the activity. */
@@ -56,6 +71,7 @@ class SettingsActions(
     /** The phone's "Pair a TV" (the pairing dialog). */
     val pairTv: () -> Unit,
     val setSkipIntro: (Boolean) -> Unit,
+    val setPreviewMode: (PreviewMode) -> Unit = {},
     /** Milestone Q: turning "Sync with my devices" on asks Google first (phone); the TV just tries. */
     val setDeviceSync: (Boolean) -> Unit = {},
     /** Milestone D: "My TVs" (phone) / "Linked phones" (TV), the Play on TV links. */
@@ -79,6 +95,21 @@ fun pcSummary(pcs: List<PcRow>): String = when (pcs.size) {
         if (pc.connection == PcConnection.NotChecked) pc.name else "${pc.name} · ${pc.connection.label}"
     }
     else -> "${pcs.size} PCs"
+}
+
+/** The TV's Library pane under its title: "28 films · 13 series"; null for an empty library. */
+fun libraryCounts(films: Int, series: Int): String? =
+    if (films + series == 0) null else "$films ${if (films == 1) "film" else "films"} · $series series"
+
+/** When the library was last read: "Today 21:04", "Yesterday 21:04", "Dec 3, 21:04". */
+fun refreshedAtText(at: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
+    val then = Instant.ofEpochMilli(at).atZone(zone)
+    val time = then.format(DateTimeFormatter.ofPattern("HH:mm"))
+    return when (ChronoUnit.DAYS.between(then.toLocalDate(), Instant.ofEpochMilli(now).atZone(zone).toLocalDate())) {
+        0L -> "Today $time"
+        1L -> "Yesterday $time"
+        else -> then.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) + ", $time"
+    }
 }
 
 /** The Local folders row's supporting line. */

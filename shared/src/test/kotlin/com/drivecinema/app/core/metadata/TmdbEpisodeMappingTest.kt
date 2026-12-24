@@ -164,6 +164,37 @@ class TmdbEpisodeMappingTest {
         assertTrue("/tv/episode_group/split" !in paths)
     }
 
+    // --- BUG-025: a show's real seasons in one TMDB season ---
+
+    /** One TMDB season of 12 and 13 weekly episodes, half a year apart, and no episode group. */
+    private fun splitSeasonRoutes() {
+        val first = (1..12).map { TmdbEpisode(1, it, "Ep $it", airDate = LocalDate.parse("2024-01-07").plusWeeks(it - 1L).toString()) }
+        val second = (13..25).map { TmdbEpisode(1, it, "Ep $it", airDate = LocalDate.parse("2025-01-05").plusWeeks(it - 13L).toString()) }
+        routes["/tv/5"] = """{"seasons": [{"season_number": 0, "name": "Specials", "episode_count": 1}, {"season_number": 1, "name": "Season 1", "episode_count": 25}]}"""
+        routes["/tv/5/season/1"] = seasonJson(first + second)
+        routes["/tv/5/episode_groups"] = """{"results": []}"""
+    }
+
+    @Test
+    fun withoutAGroupTheBroadcastPartsAreTheSeasons() = runBlocking {
+        splitSeasonRoutes()
+        val match = SeriesEpisodeMatcher(client).match(5, "Solo Leveling", "Solo Leveling", listOf(1 to 1, 1 to 12, 2 to 1, 2 to 13))
+        assertEquals(listOf("Ep 1", "Ep 12", "Ep 13", "Ep 25"), match.episodes.values.map { it.name })
+        assertEquals(listOf(12, 13), match.order.values.map { it.size })
+    }
+
+    @Test
+    fun partsThatDontFitEveryFileAreNotTheSeasons() = runBlocking {
+        splitSeasonRoutes()
+        val matcher = SeriesEpisodeMatcher(client)
+        suspend fun match(vararg local: Pair<Int, Int>) = matcher.match(5, "Solo Leveling", "Solo Leveling", local.toList())
+        assertNull("season 2 has 13", match(2 to 1, 2 to 14).episodes[2 to 1])
+        assertNull("no third part", match(2 to 1, 3 to 1).episodes[2 to 1])
+        val through = match(1 to 13, 2 to 1)
+        assertEquals("season 1 goes on past the first part", "Ep 13", through.episodes[1 to 13]?.name)
+        assertNull(through.episodes[2 to 1])
+    }
+
     // --- F-43: running episode numbers (One Piece) ---
 
     /** One Piece on TMDB numbers its episodes through the seasons: season 2 starts at 62. Two seasons kept short. */

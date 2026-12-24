@@ -7,6 +7,8 @@ import com.drivecinema.app.core.host.HostPairingListener
 import com.drivecinema.app.core.host.HostPairingSession
 import com.drivecinema.app.core.host.HostProtocol
 import com.drivecinema.app.core.logging.AppLog
+import com.drivecinema.desktop.local.LibraryFolder
+import com.drivecinema.desktop.local.LibraryName
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,14 +16,11 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.nio.file.Path
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
-/** Where the sharing switches are kept (desktop: settings.json). */
+/** Where the VPN switch is kept (desktop: settings.json). */
 interface HostSettings {
-    fun sharingEnabled(): Boolean
-    fun setSharingEnabled(enabled: Boolean)
     fun allowVpn(): Boolean
     fun setAllowVpn(allowed: Boolean)
 }
@@ -43,13 +42,15 @@ data class HostStatus(
 )
 
 /**
- * Task I.2: shares this computer's local library folders with paired DriveCinema devices. Nothing listens unless
- * sharing is on; the pairing port is open only while a PIN is shown. Files are only read.
+ * Task I.2: shares this computer's folders that stream with paired DriveCinema devices. Nothing listens unless one
+ * does; the pairing port is open only while a PIN is shown. Files are only read.
  */
 class MediaHost(
     dataDir: File,
     private val settings: HostSettings,
-    private val sharedFolders: () -> List<Path>,
+    /** All listed folders; only those that stream are shared. */
+    private val folders: () -> List<LibraryFolder>,
+    private val names: () -> Map<String, LibraryName> = { emptyMap() },
     private val computerName: () -> String = { runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("DriveCinema PC") },
     private val httpsPort: Int = HostProtocol.DEFAULT_HTTPS_PORT,
     private val pairingPort: Int = HostProtocol.PAIRING_PORT,
@@ -68,16 +69,9 @@ class MediaHost(
     /** This computer's host ID (so it never pairs with itself as a client). */
     fun hostId(): String = identityStore.info().hostId
 
-    /** At app start: resumes sharing if it was on. */
-    fun start() {
-        if (settings.sharingEnabled()) startSharing()
-    }
-
+    /** At app start and after a change of the folders: listens while at least one of them streams. */
     @Synchronized
-    fun setSharing(enabled: Boolean) {
-        settings.setSharingEnabled(enabled)
-        if (enabled) startSharing() else stopSharing()
-    }
+    fun foldersChanged() = if (folders().any { it.stream }) startSharing() else stopSharing()
 
     /** VPN addresses are checked on every request, so this takes effect at once. */
     fun setAllowVpn(allowed: Boolean) {
@@ -150,7 +144,7 @@ class MediaHost(
         if (server != null) return
         try {
             val info = identityStore.info()
-            val index = HostFileIndex(sharedFolders, info.fileIdSecret)
+            val index = HostFileIndex(folders, names, info.fileIdSecret)
             val started = MediaHostServer(identityStore.identity(), info.hostId, computerName, index, registry, settings::allowVpn, httpsPort)
             server = started
             discovery = runCatching {

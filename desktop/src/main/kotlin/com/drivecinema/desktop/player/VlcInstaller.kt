@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 /**
  * "Install VLC now?" when libVLC is missing (audit F-17: the `.deb` can't depend on VLC).
  * Debian/Ubuntu: installs the `vlc` package with apt behind the system password dialog (pkexec), so it is the
- * libVLC vlcj finds. Fedora: the same with dnf, but VLC lives in RPM Fusion there, so a failure explains that.
+ * libVLC vlcj finds. Fedora: the same with dnf (Fedora's own VLC; its missing codecs are [FedoraCodecs], BUG-042).
  * A snap/Flatpak VLC would not be found. Windows (F.11): installs 64-bit VLC with winget, which shows the normal
  * Windows permission prompt; without winget, or anywhere else, opens the VideoLAN download page.
  */
@@ -22,8 +22,7 @@ object VlcInstaller {
         "--accept-package-agreements", "--accept-source-agreements"
     )
     const val APT_HINT = "You can also run in a terminal: sudo apt install vlc"
-    const val DNF_HINT = "On Fedora, VLC comes from RPM Fusion: enable it (https://rpmfusion.org/Configuration), " +
-        "then run in a terminal: sudo dnf install vlc"
+    const val DNF_HINT = "You can also run in a terminal: sudo dnf install vlc"
     const val WINGET_HINT = "You can also download VLC (64-bit) from https://www.videolan.org/vlc/, install it, " +
         "then restart DriveCinema."
     const val PASSWORD_NOTE = "Your computer will ask for your password."
@@ -92,7 +91,7 @@ object VlcInstaller {
         reader.start()
         if (!process.waitFor(INSTALL_TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
             process.destroyForcibly()
-            return -1 to "Installing VLC took longer than $INSTALL_TIMEOUT_MINUTES minutes."
+            return -1 to "The installation took longer than $INSTALL_TIMEOUT_MINUTES minutes."
         }
         reader.join(2_000)
         return process.exitValue() to output.toString()
@@ -100,7 +99,7 @@ object VlcInstaller {
 
     // winget.exe is an App Execution Alias (a reparse point in WindowsApps): File.canExecute() and exists() say false
     // for it although it runs, so .exe names also count when the link itself exists.
-    private fun isOnPath(name: String): Boolean =
+    internal fun isOnPath(name: String): Boolean =
         System.getenv("PATH").orEmpty().split(File.pathSeparator).any { dir ->
             val file = File(dir, name)
             file.canExecute() || (name.endsWith(".exe") && runCatching { Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false))

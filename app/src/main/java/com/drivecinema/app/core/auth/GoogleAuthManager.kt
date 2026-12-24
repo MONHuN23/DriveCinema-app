@@ -5,12 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -26,6 +20,7 @@ import net.openid.appauth.TokenRequest
 class GoogleAuthManager {
 
     companion object {
+        /** Marks a login saved by the old Play Services TV sign-in; installs that still hold one keep refreshing it. */
         const val TV_ACCOUNT_PREFIX = "tv_account:"
         const val DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
         /** Milestone Q: the hidden app folder, asked only when "Sync with my devices" is turned on. */
@@ -114,73 +109,6 @@ class GoogleAuthManager {
         } else {
             onComplete(Result.failure(IllegalStateException("No authorization response found in intent")))
         }
-    }
-
-    // --- Android TV Google Play Services Native Sign-In ---
-
-    fun buildTvSignInOptions(): GoogleSignInOptions {
-        return GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(Scope(DRIVE_READONLY_SCOPE))
-            .build()
-    }
-
-    fun getTvSignInIntent(context: Context): Intent {
-        val client = GoogleSignIn.getClient(context, buildTvSignInOptions())
-        return client.signInIntent
-    }
-
-    fun handleTvSignInResult(
-        context: Context,
-        data: Intent?,
-        onComplete: (Result<Pair<String, String>>) -> Unit
-    ) {
-        if (data == null) {
-            onComplete(Result.failure(IllegalStateException("No data returned from TV sign-in")))
-            return
-        }
-        val task = GoogleSignIn.getSignedInAccountFromIntent(data)
-        try {
-            val account = task.getResult(ApiException::class.java)
-            val email = account?.email ?: ""
-            if (email.isEmpty()) {
-                onComplete(Result.failure(IllegalStateException("Google account has no email address")))
-                return
-            }
-            val targetAccount = account.account ?: Account(email, "com.google")
-            fetchTvAccessToken(context, targetAccount, onComplete)
-        } catch (e: Exception) {
-            onComplete(Result.failure(e))
-        }
-    }
-
-    fun fetchTvAccessToken(
-        context: Context,
-        account: Account,
-        onComplete: (Result<Pair<String, String>>) -> Unit
-    ) {
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val scopeStr = "oauth2:$DRIVE_READONLY_SCOPE"
-                val token = GoogleAuthUtil.getToken(context, account, scopeStr)
-                if (!token.isNullOrEmpty()) {
-                    onComplete(Result.success(Pair(token, "$TV_ACCOUNT_PREFIX${account.name}")))
-                } else {
-                    onComplete(Result.failure(IllegalStateException("Received empty access token for TV")))
-                }
-            } catch (recoverable: UserRecoverableAuthException) {
-                // Return recoverable exception so UI can launch the consent intent
-                onComplete(Result.failure(recoverable))
-            } catch (e: Exception) {
-                onComplete(Result.failure(e))
-            }
-        }
-    }
-
-    fun invalidateTvToken(context: Context, token: String) {
-        try {
-            GoogleAuthUtil.clearToken(context, token)
-        } catch (_: Exception) {}
     }
 
     fun refreshAccessToken(

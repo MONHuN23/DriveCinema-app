@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +48,7 @@ import com.drivecinema.app.ui.design.DcSwitchRow
 import com.drivecinema.app.ui.design.DcTokens
 import com.drivecinema.app.ui.design.DcTopBar
 import com.drivecinema.app.ui.icons.AppIcons
+import com.drivecinema.app.ui.icons.TvLineIcons
 import com.drivecinema.app.ui.mobile.home.AccountUiState
 import com.drivecinema.app.ui.setup.SettingsLabels
 import com.drivecinema.app.ui.setup.DeviceSyncTexts
@@ -205,47 +206,48 @@ internal fun SignOutDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     )
 }
 
+@Composable
+@ReadOnlyComposable
+private fun isTv() = DcTheme.formFactor.isTv
+
 /** Refresh stays focusable while it runs (focus never vanishes from under the remote) but a second press waits. */
 @Composable
-internal fun RefreshLibraryRow(isRefreshing: Boolean, onRefresh: () -> Unit, modifier: Modifier = Modifier, container: Color = Color.Transparent) {
+internal fun RefreshLibraryRow(isRefreshing: Boolean, onRefresh: () -> Unit, modifier: Modifier = Modifier, refreshedAt: String? = null) {
     DcListRow(
         SettingsLabels.REFRESH_LIBRARY,
         supporting = if (isRefreshing) "Refreshing…" else "Reads your Drive folder again",
-        icon = AppIcons.Refresh,
+        icon = if (isTv()) TvLineIcons.Refresh else AppIcons.Refresh,
         onClick = { if (!isRefreshing) onRefresh() },
-        container = container,
         modifier = modifier.testTag("settings_refresh"),
         trailing = if (isRefreshing) {
             { CircularProgressIndicator(color = DcColors.Text2, strokeWidth = 2.dp, modifier = Modifier.size(18.dp)) }
-        } else null
+        } else refreshedAt?.let { { Text(it, style = DcTheme.type.body, color = DcColors.Text2) } }
     )
 }
 
 /** Milestone R: the naming helper (TMDB search and the names the app recognises); needs no sign-in. */
 @Composable
-internal fun NamingHelperRow(onOpen: () -> Unit, modifier: Modifier = Modifier, container: Color = Color.Transparent) {
+internal fun NamingHelperRow(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     DcListRow(
         SettingsLabels.NAMING_HELPER,
         supporting = NamingTexts.HELPER_SUPPORTING,
-        icon = AppIcons.Article,
+        icon = if (isTv()) TvLineIcons.Article else AppIcons.Article,
         onClick = onOpen,
-        container = container,
         modifier = modifier.testTag("settings_naming_helper"),
         trailing = { DcChevron() }
     )
 }
 
 @Composable
-internal fun DuplicatesRow(count: Int, onReview: () -> Unit, modifier: Modifier = Modifier, container: Color = Color.Transparent) {
+internal fun DuplicatesRow(count: Int, onReview: () -> Unit, modifier: Modifier = Modifier, showBadge: Boolean = true) {
     DcListRow(
         SettingsLabels.REVIEW_DUPLICATES,
         supporting = if (count == 1) "1 title to check" else "$count titles to check",
-        icon = AppIcons.ContentCopy,
+        icon = if (isTv()) TvLineIcons.Copy else AppIcons.ContentCopy,
         onClick = onReview,
-        container = container,
         modifier = modifier,
         trailing = {
-            Box(
+            if (showBadge) Box(
                 Modifier.background(DcColors.Brand, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) { Text("$count", style = DcTheme.type.caption, color = DcColors.OnBrand) }
@@ -256,14 +258,18 @@ internal fun DuplicatesRow(count: Int, onReview: () -> Unit, modifier: Modifier 
 
 /** Milestone O's switch; the text says what is sent, word for word as before ([SkipIntroTexts.SWITCH_CAPTION]). */
 @Composable
-internal fun SkipIntroRow(enabled: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, container: Color = Color.Transparent) {
+internal fun SkipIntroRow(
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    supporting: String = SkipIntroTexts.SWITCH_CAPTION
+) {
     DcSwitchRow(
         SettingsLabels.SKIP_INTRO,
         checked = enabled,
         onCheckedChange = onChange,
-        supporting = SkipIntroTexts.SWITCH_CAPTION,
-        icon = AppIcons.FastForward,
-        container = container,
+        supporting = supporting,
+        icon = if (isTv()) TvLineIcons.FastForward else AppIcons.FastForward,
         modifier = modifier.testTag("settings_skip_intro_switch")
     )
 }
@@ -275,15 +281,14 @@ internal fun DeviceSyncRow(
     status: String?,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    container: Color = Color.Transparent
+    caption: String = DeviceSyncTexts.SWITCH_CAPTION
 ) {
     DcSwitchRow(
         SettingsLabels.SYNC_WITH_MY_DEVICES,
         checked = enabled,
         onCheckedChange = onChange,
-        supporting = status ?: DeviceSyncTexts.SWITCH_CAPTION,
-        icon = AppIcons.Refresh,
-        container = container,
+        supporting = status ?: caption,
+        icon = if (isTv()) TvLineIcons.Sync else AppIcons.Refresh,
         modifier = modifier.testTag("settings_device_sync_switch")
     )
 }

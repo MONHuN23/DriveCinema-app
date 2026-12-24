@@ -1,11 +1,8 @@
 package com.drivecinema.app.core.logging
 
-import android.content.Context
 import android.util.Log
 import androidx.room.RoomDatabase
-import coil.Coil
 import coil.EventListener
-import coil.ImageLoader
 import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -15,7 +12,7 @@ import java.util.concurrent.Executors
 
 /**
  * Task M.0, debug builds only: the extra measurements for the TV baseline. In a release build every function
- * here returns what the app used before (a plain `OkHttpClient()`, Coil's default image loader, no query callback).
+ * here returns what the app used before (a plain `OkHttpClient()`, no image logging, no query callback).
  */
 object DebugPerf {
 
@@ -32,19 +29,14 @@ object DebugPerf {
             OkHttpClient()
         }
 
-    /** Coil's default loader with a log line per image request and its source (memory, disk, network). */
-    fun installImageLoader(context: Context) {
-        if (!BuildConfig.DEBUG) return
+    /** Debug builds: a log line per image request and its source (memory, disk, network). Release builds: null. */
+    fun imageEventListeners(): EventListener.Factory? {
+        if (!BuildConfig.DEBUG) return null
         Perf.counter(IMAGE_COUNTER)
         Perf.counter(IMAGE_NETWORK_COUNTER)
-        Coil.setImageLoader(
-            ImageLoader.Builder(context)
-                .okHttpClient(httpClient("images"))
-                .eventListenerFactory(object : EventListener.Factory {
-                    override fun create(request: ImageRequest): EventListener = ImageRequestLogger()
-                })
-                .build()
-        )
+        return object : EventListener.Factory {
+            override fun create(request: ImageRequest): EventListener = ImageRequestLogger()
+        }
     }
 
     /** Counts every Room query (`db=+N` on each `Perf` line) and logs its SQL, without arguments, under [DB_TAG]. */

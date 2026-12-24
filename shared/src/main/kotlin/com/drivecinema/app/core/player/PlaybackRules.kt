@@ -11,6 +11,8 @@ object PlaybackProgressRules {
     /** The remaining-time rule never marks a title before this point (keeps short clips honest). */
     const val COMPLETION_FLOOR_RATIO = 0.85f
     const val MINIMUM_RESUME_OFFSET_MS = 10_000L
+    /** A watched title counts as being watched again from here; before it, it stays watched (BUG-040). */
+    const val REWATCH_AFTER_MS = 2 * 60_000L
 
     /**
      * Watched = 90 % played, or at most 3 minutes left once 85 % is played (Milestone J.1). Credits are usually
@@ -56,11 +58,7 @@ class PlaybackSelector(private val dao: MediaSourceDao) {
     /** Every available copy, best first (local, PC, Drive): a player tries the next when a PC turns out to be off. */
     suspend fun candidates(mediaItemId: String, requestedStartMs: Long = 0L): List<SelectedCopy> {
         val latest = dao.getLatestProgressForItem(mediaItemId)
-        val resume = when {
-            latest == null -> requestedStartMs
-            latest.isCompleted -> 0L
-            else -> latest.positionMs
-        }
+        val resume = latest?.let { PlaybackProgressRules.resolveResumeOffset(it.isCompleted, it.positionMs) } ?: requestedStartMs
 
         val sources = dao.getSourcesForItem(mediaItemId)
         if (sources.isEmpty()) {

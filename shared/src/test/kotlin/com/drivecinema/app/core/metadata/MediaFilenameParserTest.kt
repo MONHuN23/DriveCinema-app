@@ -190,4 +190,44 @@ class MediaFilenameParserTest {
         assertEquals(EpisodeNamePattern.NONE, none.pattern)
         assertEquals("read as E1 by default", 1, none.episode)
     }
+
+    @Test
+    fun titlesGetACapitalOnEveryWordAndDeliberateCasingStays() {
+        assertEquals(MovieParseResult("Breaking Bad", 2008), MediaFilenameParser.parseMovie("breaking bad (2008)"))
+        assertEquals(MovieParseResult("Lord Of The Rings II", 2002), MediaFilenameParser.parseMovie("lord.of.the.rings.II.2002.1080p.mkv"))
+        assertEquals("iZombie", MediaFilenameParser.parseMovie("iZombie.mkv").cleanTitle)
+        assertEquals("The 2nd Élet 'Til", MediaFilenameParser.capitalizeWords("the 2nd élet 'til"))
+        assertEquals("", MediaFilenameParser.capitalizeWords(""))
+    }
+
+    /** BUG-039. */
+    @Test
+    fun lowercaseRomanNumbersAfterTheFirstWordAreCapitals() {
+        assertEquals(MovieParseResult("Mortal Kombat II", 2026), MediaFilenameParser.parseMovie("mortal.kombat.ii.2026.2160p.web-dl.mkv"))
+        listOf("ii", "iii", "iv", "vi", "vii", "viii", "ix").forEach {
+            assertEquals("Rocky ${it.uppercase()}", MediaFilenameParser.capitalizeWords("rocky $it"))
+        }
+        assertEquals("I Robot", MediaFilenameParser.capitalizeWords("i robot"))
+        assertEquals("Vivid Mix Civic", MediaFilenameParser.capitalizeWords("vivid mix civic"))
+    }
+}
+
+/** BUG-026: a download's own folder is never a show's. */
+class ReleaseFolderTest {
+
+    @org.junit.Test
+    fun downloadsAndLibraryFoldersAreToldApart() {
+        val releases = mapOf(
+            "Solar.Opposites.S03.1080p.DSNP.WEB-DL.DDP5.1.H.264.HUN.ENG-VARYG" to MovieParseResult("Solar Opposites", null),
+            "Californication.S01-S07.BDrip.Hun.Eng.x264-DenZo" to MovieParseResult("Californication", null),
+            "Ted.2024.S01.1080p-GRP" to MovieParseResult("Ted", 2024),
+            "Jumanji.The.Next.Level.2019.2160p.UHD.BluRay-GOODWILL" to MovieParseResult("Jumanji The Next Level", 2019)
+        )
+        for ((name, title) in releases) {
+            org.junit.Assert.assertTrue(name, MediaFilenameParser.isReleaseFolder(name))
+            org.junit.Assert.assertEquals(name, title, MediaFilenameParser.parseReleaseFolder(name))
+        }
+        listOf("Solar Opposites (2020)", "Ted (2024) [1080p]", "24", "9-1-1", "Season 01", "S02", "2. évad", "Specials", "One Piece (Anime) (1999)", "Films 2024")
+            .forEach { org.junit.Assert.assertFalse(it, MediaFilenameParser.isReleaseFolder(it)) }
+    }
 }

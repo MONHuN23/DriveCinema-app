@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.drivecinema.app.theme.DriveCinemaTheme
 import com.drivecinema.app.ui.setup.GuideCategory
 import com.drivecinema.app.ui.setup.GuidePlatform
@@ -25,24 +27,23 @@ import org.robolectric.annotation.Config
 
 /** Task P.4: the phone's Help Center: the Help home lists the phone's topics in groups; a topic page shows it all. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class HelpScreensTest {
 
     @get:Rule
     val rule = createComposeRule()
 
     private val opened = mutableListOf<String>()
-    private val shown = mutableListOf<String>()
     private var backs = 0
 
     private fun phoneTopic(id: String): GuideSection = SetupGuideContent.topic(GuidePlatform.PHONE, id)!!
 
     private fun showHome() {
-        rule.setContent { DriveCinemaTheme { HelpHomeScreen(GuidePlatform.PHONE, onTopic = { opened += it }, onBack = { backs++ }) } }
+        rule.setContent { DriveCinemaTheme { HelpHomeScreen(onTopic = { opened += it }, onBack = { backs++ }) } }
     }
 
     private fun showTopic(id: String) {
-        rule.setContent { DriveCinemaTheme { HelpEntry(id, isTv = false, open = { opened += it }, show = { shown += it }, back = { backs++ }) } }
+        rule.setContent { DriveCinemaTheme { HelpEntry(id, isTv = false, open = { opened += it }, back = { backs++ }, openNamingHelper = { opened += "naming-helper" }) } }
     }
 
     /** Scrolls the topic page to [text] and returns it. */
@@ -57,16 +58,27 @@ class HelpScreensTest {
         val list = rule.onNodeWithTag("help_list")
 
         for (category in GuideCategory.entries) {
-            list.performScrollToNode(hasText(category.label.uppercase()))
+            list.performScrollToNode(hasText(category.label))
         }
         SetupGuideContent.sectionsFor(GuidePlatform.PHONE).forEach { topic ->
             list.performScrollToNode(hasTestTag("help_topic_${topic.id}"))
             rule.onNode(hasText(topic.title) and hasClickAction()).assertExists()
-            rule.onNodeWithText(topic.summary).assertExists()
         }
         // The desktop's topics are not on the phone.
         rule.onNodeWithTag("help_topic_${SetupGuideContent.IMPORT}").assertDoesNotExist()
         rule.onNodeWithTag("help_topic_${SetupGuideContent.COMPUTER_FOLDERS}").assertDoesNotExist()
+    }
+
+    @Test
+    fun theSearchKeepsTheTopicsThatMentionIt() {
+        showHome()
+
+        rule.onNodeWithTag("help_search").performTextInput("tailscale")
+
+        rule.onNodeWithTag("help_topic_${SetupGuideContent.PC_STREAMING}").assertExists()
+        rule.onNodeWithTag("help_topic_${SetupGuideContent.FOLDERS}").assertDoesNotExist()
+        rule.onNodeWithTag("help_search").performTextReplacement("zzz")
+        rule.onNodeWithText(SetupGuideContent.nothingFound("zzz")).assertExists()
     }
 
     @Test
@@ -84,13 +96,13 @@ class HelpScreensTest {
         val topic = phoneTopic(SetupGuideContent.PC_STREAMING)
         showTopic(topic.id)
 
-        onPage(topic.title).assertExists()
+        rule.onNodeWithText(topic.title).assertExists()
         onPage(topic.intro!!).assertExists()
         topic.steps.forEachIndexed { index, step ->
             onPage(step).assertExists()
             rule.onNodeWithText("${index + 1}").assertExists()
         }
-        onPage(GOOD_TO_KNOW.uppercase()).assertExists()
+        onPage(SetupGuideContent.GOOD_TO_KNOW).assertExists()
         topic.tips.forEach { onPage(it).assertExists() }
     }
 
@@ -111,7 +123,7 @@ class HelpScreensTest {
 
         films.examples.forEach { example ->
             onPage(example.fileName).assertExists()
-            onPage("→ ${example.shownAs}").assertExists()
+            rule.onNodeWithText(example.shownAs).assertExists()
         }
     }
 
@@ -122,27 +134,24 @@ class HelpScreensTest {
         onPage("TV shows a code").assertExists()
         onPage("Phone: enter the code").assertExists()
         onPage("Both on the same Wi-Fi").assertExists()
-        onPage("Phone and TV only").assertExists()
     }
 
     @Test
-    fun nextShowsTheFollowingTopic() {
-        val first = SetupGuideContent.sectionsFor(GuidePlatform.PHONE).first()
-        val second = SetupGuideContent.sectionsFor(GuidePlatform.PHONE)[1]
-        showTopic(first.id)
+    fun theNamingTopicsOpenTheNamingHelper() {
+        showTopic(SetupGuideContent.FILM_NAMES)
 
-        rule.onNodeWithTag("help_topic_page").performScrollToNode(hasTestTag("help_next"))
-        rule.onNodeWithTag("help_next").performClick()
+        rule.onNodeWithTag("help_topic_page").performScrollToNode(hasTestTag("help_naming_helper"))
+        rule.onNodeWithTag("help_naming_helper").performClick()
 
-        assertEquals(listOf(second.id), shown)
+        assertEquals(listOf("naming-helper"), opened)
     }
 
     @Test
-    fun theLastTopicHasNoNextLink() {
-        showTopic(SetupGuideContent.sectionsFor(GuidePlatform.PHONE).last().id)
+    fun aProblemHasItsNameOverTheFix() {
+        showTopic(SetupGuideContent.PROBLEMS)
 
-        rule.onNodeWithTag("help_topic_page").assertExists()
-        rule.onNodeWithTag("help_next").assertDoesNotExist()
+        rule.onNodeWithText("Wrong or missing poster").assertExists()
+        rule.onNodeWithTag("help_naming_helper").assertDoesNotExist()
     }
 
     @Test

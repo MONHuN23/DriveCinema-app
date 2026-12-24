@@ -112,4 +112,20 @@ class SkipIntroCacheTest {
         clock += 60_000
         assertFalse(reopened.isPaused(IntroSource.INTRODB))
     }
+
+    @Test
+    fun theCreditsAreKeptBesideTheIntroWithTheirOwnLifetime() {
+        val file = File(folder.root, "skip-intro-cache.json")
+        val credits = SkipIntroOutcome.Found(IntroTimes(3_445_600, 3_515_600), IntroSource.INTRODB)
+        cache(file).apply {
+            putOutcome(key, SkipIntroOutcome.Unknown, credits)
+            putOutcome("introOnly", found)
+        }
+        val reopened = cache(file)
+        assertEquals(credits, reopened.outroOutcome(key))
+        assertNull(reopened.outroOutcome("introOnly"))
+        clock += 2 * day
+        assertNull(reopened.outcome(key))
+        assertEquals(credits, reopened.outroOutcome(key))
+    }
 }

@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.drivecinema.app.core.naming.NamingLibraryTitle
 import com.drivecinema.app.core.naming.NamingTexts
 import com.drivecinema.app.core.player.LocalIds
 
@@ -25,7 +26,16 @@ private fun rememberCopy(): (String) -> Unit {
 
 /** Task R.2: the naming helper's back stack entry, with its entry-scoped [NamingHelperViewModel]. */
 @Composable
-fun NamingHelperEntry(deps: NamingDeps, isTv: Boolean, back: () -> Unit) {
+fun NamingHelperEntry(
+    deps: NamingDeps,
+    isTv: Boolean,
+    library: List<NamingLibraryTitle>,
+    /** Signed in, so there is a Drive library to make folders in. */
+    hasDrive: Boolean,
+    syncIsOn: Boolean,
+    openSettings: () -> Unit,
+    back: () -> Unit
+) {
     val viewModel = viewModel { NamingHelperViewModel(deps.tmdb, deps.tmdbAvailable) }
     val model = viewModel.model
     val state by model.state.collectAsStateWithLifecycle()
@@ -38,14 +48,18 @@ fun NamingHelperEntry(deps: NamingDeps, isTv: Boolean, back: () -> Unit) {
             search = model::search,
             pickSeries = model::pickSeries,
             pickFilm = model::pickFilm,
+            pickFromLibrary = model::pickFromLibrary,
             closePick = model::closePick,
-            toggleSeason = model::toggleSeason,
+            openSeason = model::openSeason,
             setLayout = model::setLayout,
+            setExtension = model::setExtension,
             retrySeason = model::retrySeason,
             copy = copy,
             back = back
         ),
-        isTv = isTv
+        isTv = isTv,
+        library = library,
+        folders = deps.folderWishes?.takeIf { hasDrive }?.let { rememberFolderAsking(it, deps.syncFolders, syncIsOn, openSettings) }
     )
 }
 
@@ -56,6 +70,7 @@ fun NamingCheckEntry(
     seriesTitle: String,
     deps: NamingDeps,
     isTv: Boolean,
+    posterPath: String?,
     openHelper: () -> Unit,
     back: () -> Unit
 ) {
@@ -82,6 +97,7 @@ fun NamingCheckEntry(
             openHelper = openHelper,
             back = back
         ),
-        isTv = isTv
+        isTv = isTv,
+        posterPath = posterPath
     )
 }

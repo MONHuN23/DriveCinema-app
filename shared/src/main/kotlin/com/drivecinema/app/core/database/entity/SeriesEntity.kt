@@ -20,5 +20,9 @@ data class SeriesEntity(
     val overview: String? = null,
     val genres: String? = null,
     val voteAverage: Double? = null,
-    val voteCount: Int? = null
+    val voteCount: Int? = null,
+    /** TMDB's ISO 639-1 code ("ja"); null = not known yet (FEAT-001, schema v6). */
+    val originalLanguage: String? = null,
+    /** ISO 3166-1 codes, comma-separated ("US,JP"). */
+    val originCountry: String? = null
 )

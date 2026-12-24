@@ -7,11 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -24,27 +23,37 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.drivecinema.app.ui.design.DcButtonKind
 import com.drivecinema.app.ui.setup.SettingsLabels
 import com.drivecinema.desktop.DesktopScreen
+import com.drivecinema.desktop.ui.design.DesktopButton
 import com.drivecinema.desktop.ui.design.DesktopSideItem
+import com.drivecinema.desktop.ui.design.DesktopStatusLine
 
-/** Task P.6 (decision D-P3): the pages of the desktop's settings shell, in the side list's order. */
-enum class SettingsPage(val screen: DesktopScreen, val label: String) {
-    LOCAL_FOLDERS(DesktopScreen.LocalFolders, "Local folders"),
-    IMPORT(DesktopScreen.Import, "Import to Drive"),
-    SHARING(DesktopScreen.Sharing, "Share with my devices"),
-    PCS(DesktopScreen.Pcs, "Play from another PC"),
-    /** Task R.3. */
-    NAMING_HELPER(DesktopScreen.NamingHelper, SettingsLabels.NAMING_HELPER);
+/**
+ * The pages of the desktop's settings (task P.6, FEAT-011), in the side list's order under their [group]. The naming
+ * helper and the Help Center are in the list too, but open as pages of their own ([DesktopScreen.isSettingsPage]).
+ */
+enum class SettingsPage(val screen: DesktopScreen, val label: String, val group: String) {
+    GENERAL(DesktopScreen.General, "Library & playback", "Library"),
+    FOLDERS(DesktopScreen.Folders, "Folders", "Sources"),
+    PCS(DesktopScreen.Pcs, "Play from another PC", "Sources"),
+    NAMING_HELPER(DesktopScreen.NamingHelper, SettingsLabels.NAMING_HELPER, "Tools"),
+    HELP(DesktopScreen.SetupGuide(), SettingsLabels.HELP_CENTER, "Tools");
 
     val icon: ImageVector
         get() = when (this) {
-            LOCAL_FOLDERS -> DesktopIcons.Folder
-            IMPORT -> DesktopIcons.CloudUpload
-            SHARING -> DesktopIcons.WifiTethering
+            GENERAL -> DesktopIcons.VideoLibrary
+            FOLDERS -> DesktopIcons.Folder
             PCS -> DesktopIcons.DesktopWindows
             NAMING_HELPER -> DesktopIcons.Article
+            HELP -> DesktopIcons.HelpOutline
         }
 }
 
@@ -52,50 +61,59 @@ enum class SettingsPage(val screen: DesktopScreen, val label: String) {
 class SettingsShellActions(
     val open: (DesktopScreen) -> Unit,
     val back: () -> Unit,
-    /** Import to Drive needs a library (as in the account menu); greyed out before. */
-    val importAvailable: Boolean
+    val account: AccountInfo?
 )
 
 /**
- * Task P.6 (D-P3): every page the account menu opens, in one shell: a 236 dp side list (Back, the pages, the Help
- * Center below) and the page at most 720 dp wide. The side list swaps pages ([DesktopNavigator.openSettingsPage]),
- * so one Esc returns to the library.
+ * The settings (task P.6, FEAT-011): a 248 dp side list (back to the library, the pages by group, the account at the
+ * bottom) and the page at most 1112 dp wide. The side list swaps pages ([DesktopNavigator.openSettingsPage]), so one
+ * Esc returns to the library.
  */
 @Composable
 fun SettingsScaffold(page: SettingsPage, actions: SettingsShellActions, content: @Composable ColumnScope.() -> Unit) {
     Row(Modifier.fillMaxSize().background(DesktopColors.Background)) {
-        Column(
-            Modifier
-                .width(236.dp)
-                .fillMaxHeight()
-                .background(DesktopColors.Surface)
-                .padding(horizontal = 12.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            BackButton(actions.back)
-            Spacer(Modifier.height(18.dp))
-            SettingsPage.entries.forEach { entry ->
-                DesktopSideItem(
-                    entry.label,
-                    isSelected = entry == page,
-                    onClick = { actions.open(entry.screen) },
-                    icon = entry.icon,
-                    enabled = entry != SettingsPage.IMPORT || actions.importAvailable
-                )
+        Column(Modifier.width(248.dp).fillMaxHeight().background(DesktopColors.Surface).padding(horizontal = 12.dp, vertical = 20.dp)) {
+            DesktopButton("Library", onClick = actions.back, kind = DcButtonKind.Tertiary, icon = DesktopIcons.ArrowBack)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                SettingsPage.entries.groupBy { it.group }.forEach { (group, pages) ->
+                    Text(
+                        group,
+                        style = DesktopType.supporting,
+                        color = DesktopColors.TextTertiary,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 18.dp, bottom = 6.dp)
+                    )
+                    pages.forEach { entry ->
+                        DesktopSideItem(
+                            entry.label,
+                            isSelected = entry == page,
+                            onClick = { actions.open(entry.screen) },
+                            icon = entry.icon
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.weight(1f))
-            DesktopSideItem(
-                SettingsLabels.HELP_CENTER,
-                isSelected = false,
-                onClick = { actions.open(DesktopScreen.SetupGuide()) },
-                icon = DesktopIcons.HelpOutline
-            )
+            actions.account?.let { account ->
+                Row(
+                    Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Avatar(account, 36.dp)
+                    Column {
+                        Text(account.name, style = DesktopType.label.copy(fontWeight = FontWeight.Medium), color = DesktopColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DesktopStatusLine("Drive connected")
+                    }
+                }
+            }
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             key(page) {
                 val scroll = rememberScrollState()
                 Box(Modifier.fillMaxSize().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 40.dp, vertical = 36.dp), content = content)
+                    Column(
+                        Modifier.widthIn(max = 1192.dp).fillMaxWidth().padding(start = 40.dp, end = 40.dp, top = 36.dp, bottom = 48.dp),
+                        content = content
+                    )
                 }
                 VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
             }
@@ -103,14 +121,28 @@ fun SettingsScaffold(page: SettingsPage, actions: SettingsShellActions, content:
     }
 }
 
-/** A page's headline and one-paragraph description, with its one primary action top right (design §5). */
+/** A page's headline and one-line description, with its actions top right. */
 @Composable
-fun PageHeader(title: String, description: String, action: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = DesktopType.display, color = DesktopColors.TextPrimary)
-            Text(description, style = DesktopType.body, color = DesktopColors.TextSecondary)
+fun PageHeader(title: String, description: String?, actions: (@Composable RowScope.() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 24.dp),
+        verticalAlignment = if (description == null) Alignment.CenterVertically else Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(24.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = DesktopType.display.copy(fontSize = 30.sp, lineHeight = 38.sp),
+                color = DesktopColors.TextPrimary,
+                modifier = Modifier.semantics { heading() }
+            )
+            if (description != null) Text(
+                description,
+                style = DesktopType.lead,
+                color = DesktopColors.TextSecondary,
+                modifier = Modifier.widthIn(max = 680.dp).padding(top = 6.dp)
+            )
         }
-        action?.invoke()
+        if (actions != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), content = actions)
     }
 }

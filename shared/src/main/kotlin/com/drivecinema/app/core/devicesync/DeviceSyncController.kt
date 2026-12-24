@@ -1,9 +1,14 @@
 package com.drivecinema.app.core.devicesync
 
 import com.drivecinema.app.core.devicesync.DeviceSyncRunner.Trigger
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +49,12 @@ class DeviceSyncController(
         } ?: return null
         report(result)
         return result
+    }
+
+    /** Syncs once the user stops changing lists; [lastChange] is `UserListDao.lastChangeFlow`. Never returns. */
+    @OptIn(FlowPreview::class)
+    suspend fun syncListChanges(lastChange: Flow<Long?>) {
+        lastChange.distinctUntilChanged().drop(1).debounce(LIST_CHANGE_DELAY_MS).collect { syncNow(Trigger.LIST_CHANGED) }
     }
 
     /** Turns sync on and runs it (the TV, or after a grant the platform has already checked). */
@@ -94,7 +105,8 @@ class DeviceSyncController(
     }
 
     companion object {
-        const val SWITCH_CAPTION = "Resume points and watched marks on your phone, TV and PC, through a hidden app folder in your Google Drive."
+        const val LIST_CHANGE_DELAY_MS = 5_000L
+        const val SWITCH_CAPTION = "Resume points, watched marks and your lists on your phone, TV and PC, through a hidden app folder in your Google Drive."
 
         fun statusText(result: DeviceSyncResult, needsPermissionText: String, now: Long): String = when (result) {
             is DeviceSyncResult.Synced -> "Last synced at " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now))

@@ -6,7 +6,6 @@ import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaType
 import com.drivecinema.app.core.database.entity.PlaybackProgressEntity
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -49,13 +48,12 @@ class DesktopDatabaseTest {
     )
 
     @Test
-    fun freshDatabaseStoresCatalogAndSearches() = runBlocking {
+    fun freshDatabaseStoresTheCatalog() = runBlocking {
         val db = open()
         try {
             db.mediaDao().insertMediaItems(listOf(dune))
 
             assertEquals(listOf("drive-dune"), db.mediaDao().getAllMovies().map { it.id })
-            assertEquals(listOf("drive-dune"), db.mediaDao().searchMoviesFlow("Dune").first().map { it.id })
         } finally {
             db.close()
         }
@@ -91,7 +89,7 @@ class DesktopDatabaseTest {
                 statement.step()
                 statement.getLong(0)
             }
-            assertEquals(5L, version) // v5: Task L.3
+            assertEquals(7L, version) // v7: FEAT-016, FEAT-017
         } finally {
             connection.close()
         }

@@ -11,22 +11,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.drivecinema.app.core.browse.TitleCard
+import com.drivecinema.app.core.browse.TitleQuery
+import com.drivecinema.app.core.browse.containing
+import com.drivecinema.app.core.browse.relatedTitles
 import com.drivecinema.app.core.database.dao.ContinueWatchingItem
+import com.drivecinema.app.core.database.entity.UserListEntity
+import com.drivecinema.app.core.lists.ListActions
+import com.drivecinema.app.core.lists.listMenu
 import com.drivecinema.app.core.player.ContinueWatching
+import com.drivecinema.app.ui.details.ListMenuActions
+import com.drivecinema.app.ui.mobile.grid.LibraryKind
+import com.drivecinema.app.ui.mobile.grid.PhoneLists
+import com.drivecinema.app.ui.player.Previews
 import com.drivecinema.app.ui.details.EpisodeItem
 import com.drivecinema.app.ui.details.DetailsViewModel
 import com.drivecinema.app.ui.details.MovieDetailsScreen
@@ -40,8 +53,8 @@ import com.drivecinema.app.ui.mobile.navigation.MobileBottomNav
 import com.drivecinema.app.ui.mobile.navigation.MobileTab
 import com.drivecinema.app.ui.mobile.search.SearchScreen
 import com.drivecinema.app.ui.perf.PerfScreenTimer
-import com.drivecinema.app.ui.search.SearchViewModel
 import com.drivecinema.app.ui.help.HelpEntry
+import com.drivecinema.app.core.naming.NamingLibraryTitle
 import com.drivecinema.app.ui.naming.NamingCheckEntry
 import com.drivecinema.app.ui.naming.NamingDeps
 import com.drivecinema.app.ui.naming.NamingHelperEntry
@@ -54,13 +67,27 @@ import com.drivecinema.app.ui.settings.SettingsUiState
 import com.drivecinema.app.ui.setup.SetupActions
 import com.drivecinema.app.ui.setup.SetupEntry
 import com.drivecinema.app.ui.setup.SetupUiState
+import com.drivecinema.app.ui.tv.LocalTvPreview
 import com.drivecinema.app.ui.tv.grid.TvCollectionGridScreen
-import com.drivecinema.app.ui.tv.grid.TvGridItem
+import com.drivecinema.app.ui.tv.rememberTvPreview
 import com.drivecinema.app.ui.tv.home.TvHomeScreen
+import com.drivecinema.app.theme.DcColors
+import com.drivecinema.app.ui.mobile.PhoneQuickCard
+import com.drivecinema.app.ui.mobile.PhoneTitleActions
+import com.drivecinema.app.ui.mobile.PhoneTopButtons
+import com.drivecinema.app.ui.collections.CollectionGrouping
+import com.drivecinema.app.ui.collections.PhoneCollectionScreen
+import com.drivecinema.app.ui.collections.TvCollectionScreen
+import com.drivecinema.app.ui.search.RecentSearches
+import com.drivecinema.app.ui.search.TitleQuerySaver
+import com.drivecinema.app.ui.tv.home.TvTab
+import com.drivecinema.app.ui.tv.lists.TvListNameScreen
+import com.drivecinema.app.ui.tv.lists.TvListsScreen
 import com.drivecinema.app.ui.tv.search.TvSearchScreen
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
-private val ScreenBackground = Color(0xFF0C0D10)
+private val ScreenBackground = DcColors.Canvas
 
 /** What the library screens ask of the activity: playback and its dialogs. */
 class LibraryActions(
@@ -72,8 +99,14 @@ class LibraryActions(
     val playOnTv: (mediaItemId: String, title: String) -> Unit = { _, _ -> },
     /** Milestone D: true when "Play on TV" should show (a phone with a linked TV); read in composition, so backed by state. */
     val canPlayOnTv: () -> Boolean = { false },
+    /** The episode a series goes on with, for a phone card's Play. */
+    val nextEpisode: suspend (seriesId: String) -> ContinueWatchingItem? = { null },
+    /** FEAT-008, FEAT-022: the TV's previews of episodes and films. */
+    val previews: Previews? = null,
     /** Home has content for the first time (Task M.0's "Fully drawn"). */
-    val onHomeReady: () -> Unit = {}
+    val onHomeReady: () -> Unit = {},
+    /** Null: nothing can be put on a list. */
+    val lists: ListActions? = null
 )
 
 /**
@@ -90,7 +123,6 @@ fun AppNavDisplay(
     navigator: AppNavigator,
     isTv: Boolean,
     homeState: StateFlow<MobileHomeUiState>,
-    searchViewModel: SearchViewModel,
     newDetailsViewModel: () -> DetailsViewModel,
     actions: LibraryActions,
     setup: SetupUiState,
@@ -100,11 +132,18 @@ fun AppNavDisplay(
     pcsActions: PcsActions,
     modifier: Modifier = Modifier,
     /** Milestone R: TMDB and the Drive folder reader for the naming helper and the Naming check (null: not offered). */
-    naming: NamingDeps? = null
+    naming: NamingDeps? = null,
+    recentSearches: RecentSearches = remember { RecentSearches() },
+    grouping: CollectionGrouping = remember { CollectionGrouping() }
 ) {
     var mobileTab by rememberSaveable { mutableStateOf(MobileTab.HOME) }
+    /** The list shown in My Lists. */
+    var listId by rememberSaveable { mutableStateOf(UserListEntity.WATCHLIST_ID) }
+    // The phone's: kept while a result is open or another tab shows, and across a rotation.
+    var mobileQuery by rememberSaveable(stateSaver = TitleQuerySaver) { mutableStateOf(TitleQuery()) }
 
-    NavDisplay(
+    val preview = actions.previews?.takeIf { isTv }?.let { rememberTvPreview(it) }
+    CompositionLocalProvider(LocalTvPreview provides preview) { NavDisplay(
         backStack = navigator.backStack,
         modifier = modifier.fillMaxSize().background(ScreenBackground),
         onBack = { navigator.back() },
@@ -120,80 +159,135 @@ fun AppNavDisplay(
             entry<Screen.Home> {
                 val home by homeState.collectAsStateWithLifecycle()
                 PerfScreenTimer("home", key = Unit, ready = !home.isLoading, onReady = actions.onHomeReady)
-                val playContinue = { item: ContinueWatchingItem ->
-                    actions.play(item.id, ContinueWatching.playerTitle(item), item.positionMs)
-                }
                 if (isTv) {
                     TvHomeScreen(
                         state = home,
-                        onMovieClick = { movie -> navigator.open(Screen.MovieDetails(movie.id)) },
-                        onSeriesClick = { series -> navigator.open(Screen.SeriesDetails(series.id)) },
-                        onContinueWatchingClick = playContinue,
-                        onFilmsHeaderClick = { navigator.open(Screen.Grid(GridKind.FILMS)) },
-                        onSeriesHeaderClick = { navigator.open(Screen.Grid(GridKind.SERIES)) },
-                        onSearchClick = { navigator.open(Screen.Search) },
+                        onCardClick = { card -> card.resume?.let(actions::goOn) ?: navigator.open(card) },
+                        onTab = navigator::openTab,
                         onAccountClick = { navigator.open(Screen.Settings) }
                     )
                 } else {
                     if (mobileTab != MobileTab.HOME) {
                         BackHandler { mobileTab = MobileTab.HOME }
                     }
-                    MobileHome(
-                        tab = mobileTab,
-                        onTabSelected = { mobileTab = it },
-                        home = home,
-                        searchViewModel = searchViewModel,
-                        navigator = navigator,
-                        onContinueWatchingClick = playContinue,
-                        actions = actions
-                    )
+                    PhoneTitles(home, navigator, actions) { titles ->
+                        MobileHome(
+                            tab = mobileTab,
+                            onTabSelected = { mobileTab = it },
+                            home = home,
+                            query = mobileQuery,
+                            onQuery = { mobileQuery = it },
+                            recentSearches = recentSearches,
+                            grouping = grouping,
+                            titles = titles,
+                            onAccountClick = { navigator.open(Screen.Settings) },
+                            actions = actions,
+                            listId = listId,
+                            onList = { listId = it }
+                        )
+                    }
                 }
             }
 
             entry<Screen.Grid> { key ->
                 val home by homeState.collectAsStateWithLifecycle()
-                val items = remember(home.movies, home.series, key.kind) {
-                    when (key.kind) {
-                        GridKind.FILMS -> home.movies.map { TvGridItem(it.id, it.title, it.posterPath, it.backdropPath) }
-                        GridKind.SERIES -> home.series.map { TvGridItem(it.id, it.title, it.posterPath, it.backdropPath) }
-                    }
-                }
                 PerfScreenTimer("grid.${key.kind.title.lowercase()}", key = key.kind, ready = true)
                 TvCollectionGridScreen(
-                    title = key.kind.title,
-                    items = items,
-                    onItemClick = { item ->
-                        navigator.open(
-                            when (key.kind) {
-                                GridKind.FILMS -> Screen.MovieDetails(item.id)
-                                GridKind.SERIES -> Screen.SeriesDetails(item.id)
-                            }
-                        )
-                    },
-                    onBackClick = { navigator.back() }
+                    kind = key.kind,
+                    titles = if (key.kind == GridKind.FILMS) home.filmCards else home.seriesCards,
+                    onCardClick = navigator::open,
+                    onTab = navigator::openTab,
+                    account = home.account,
+                    onAccountClick = { navigator.open(Screen.Settings) },
+                    collections = if (key.kind == GridKind.FILMS) home.collections else emptyList(),
+                    grouping = grouping
                 )
+            }
+
+            entry<Screen.MyLists> {
+                val home by homeState.collectAsStateWithLifecycle()
+                TvListsScreen(
+                    lists = home.lists,
+                    ready = !home.isLoading,
+                    selectedId = listId,
+                    onSelect = { listId = it },
+                    onCardClick = navigator::open,
+                    onNewList = { navigator.open(Screen.ListName()) },
+                    onRename = { navigator.open(Screen.ListName(renameId = it.id)) },
+                    onDelete = { actions.lists?.delete(it.id) },
+                    onTab = navigator::openTab,
+                    account = home.account,
+                    onAccountClick = { navigator.open(Screen.Settings) }
+                )
+            }
+
+            entry<Screen.ListName> { key ->
+                val home by homeState.collectAsStateWithLifecycle()
+                val renamed = key.renameId?.let { id -> home.lists.find { it.id == id } }
+                val card = home.filmCards.find { it.movie?.id == key.movieId } ?: home.seriesCards.find { it.series?.id == key.seriesId }
+                // After a restart the library arrives a moment later than this page.
+                if (!home.isLoading) {
+                    TvListNameScreen(
+                        card = card,
+                        currentName = renamed?.name,
+                        onSave = { name ->
+                            if (renamed != null) actions.lists?.rename(renamed.id, name)
+                            // From a title's page My Lists isn't what Back shows.
+                            else actions.lists?.create(name, card) { if (card == null) listId = it }
+                            navigator.back()
+                        },
+                        onCancel = { navigator.back() },
+                        onTab = { tab ->
+                            while (navigator.current != Screen.Home && navigator.back()) Unit
+                            if (tab != TvTab.HOME) navigator.openTab(tab)
+                        },
+                        account = home.account,
+                        onAccountClick = { navigator.open(Screen.Settings) }
+                    )
+                }
             }
 
             entry<Screen.Search> {
-                val search by searchViewModel.uiState.collectAsStateWithLifecycle()
+                val home by homeState.collectAsStateWithLifecycle()
+                // Kept while a result is open; a new search starts empty.
+                var query by rememberSaveable(stateSaver = TitleQuerySaver) { mutableStateOf(TitleQuery()) }
                 TvSearchScreen(
-                    state = search,
-                    onQueryChange = searchViewModel::onQueryChanged,
-                    onClearQuery = searchViewModel::clearQuery,
-                    onMovieClick = { movie -> navigator.open(Screen.MovieDetails(movie.id)) },
-                    onSeriesClick = { series -> navigator.open(Screen.SeriesDetails(series.id)) },
-                    onBackClick = { navigator.back() }
+                    query = query,
+                    onQuery = { query = it },
+                    library = remember(home.filmCards, home.seriesCards) { home.filmCards + home.seriesCards },
+                    recent = recentSearches.words,
+                    onSearched = { recentSearches.add(query) },
+                    onCardClick = navigator::open,
+                    onTab = navigator::openTab,
+                    account = home.account,
+                    onAccountClick = { navigator.open(Screen.Settings) }
                 )
             }
 
+            entry<Screen.Collection> { key ->
+                val home by homeState.collectAsStateWithLifecycle()
+                val collection = home.collections.find { it.info.collectionId == key.id }
+                if (collection == null) {
+                    // Its films left the library.
+                    LaunchedEffect(home.isLoading) { if (!home.isLoading) navigator.back() }
+                } else if (isTv) {
+                    TvCollectionScreen(collection, onPlay = { film -> film.movie?.let { actions.play(it.id, it.title, 0L) } }, onFilmClick = navigator::open)
+                } else {
+                    PhoneTitles(home, navigator, actions) { titles ->
+                        PhoneCollectionScreen(collection, titles, onBack = { navigator.back() }, onPairTv = actions.pairTv)
+                    }
+                }
+            }
+
             entry<Screen.MovieDetails> { key ->
-                MovieDetailsEntry(key.id, isTv, homeState, newDetailsViewModel, actions, onBack = { navigator.back() })
+                MovieDetailsEntry(
+                    key.id, isTv, homeState, newDetailsViewModel, actions, navigator
+                )
             }
 
             entry<Screen.SeriesDetails> { key ->
                 SeriesDetailsEntry(
-                    key.id, isTv, homeState, newDetailsViewModel, actions,
-                    onBack = { navigator.back() },
+                    key.id, isTv, homeState, newDetailsViewModel, actions, navigator,
                     onNamingCheck = if (naming != null) {
                         { navigator.open(Screen.NamingCheck(key.id)) }
                     } else null
@@ -203,15 +297,15 @@ fun AppNavDisplay(
             entry<Screen.SignIn> { SetupEntry(it, setup, setupActions, isTv) }
             entry<Screen.FolderPicker> { SetupEntry(it, setup, setupActions, isTv) }
             entry<Screen.SetupGuide> {
-                HelpEntry(null, isTv, open = { id -> navigator.open(Screen.HelpTopic(id)) }, show = {}, back = { navigator.back() })
+                HelpEntry(null, isTv, open = { id -> navigator.open(Screen.HelpTopic(id)) }, back = { navigator.back() })
             }
             entry<Screen.HelpTopic> {
                 HelpEntry(
                     it.id,
                     isTv,
                     open = { id -> navigator.open(Screen.HelpTopic(id)) },
-                    show = { id -> navigator.replace(Screen.HelpTopic(id)) },
-                    back = { navigator.back() }
+                    back = { navigator.back() },
+                    openNamingHelper = if (naming != null) { { navigator.open(Screen.NamingHelper) } } else null
                 )
             }
             entry<Screen.Duplicates> { SetupEntry(it, setup, setupActions, isTv) }
@@ -219,73 +313,166 @@ fun AppNavDisplay(
             entry<Screen.LocalFolders> { LocalFoldersEntry(settings, settingsActions) }
             entry<Screen.Pcs> { PcsEntry(isTv, settings.pcs, pcsActions) }
             entry<Screen.NamingHelper> {
-                if (naming != null) NamingHelperEntry(naming, isTv, back = { navigator.back() })
+                val home by homeState.collectAsStateWithLifecycle()
+                val library = remember(home.series, home.movies) { NamingLibraryTitle.from(home.series, home.movies) }
+                if (naming != null) {
+                    NamingHelperEntry(
+                        naming,
+                        isTv,
+                        library,
+                        hasDrive = home.account.isConnected,
+                        syncIsOn = settings.deviceSyncEnabled.value,
+                        openSettings = { navigator.open(Screen.Settings) },
+                        back = { navigator.back() }
+                    )
+                }
             }
             entry<Screen.NamingCheck> { key ->
-                val title = remember(key.seriesId) { homeState.value.series.find { it.id == key.seriesId }?.title.orEmpty() }
+                val series = remember(key.seriesId) { homeState.value.series.find { it.id == key.seriesId } }
                 if (naming != null) {
                     NamingCheckEntry(
                         key.seriesId,
-                        title,
+                        series?.title.orEmpty(),
                         naming,
                         isTv,
+                        series?.posterPath,
                         openHelper = { navigator.replace(Screen.NamingHelper) },
                         back = { navigator.back() }
                     )
                 }
             }
         }
-    )
+    ) }
+}
+
+/** A title's or a collection's page; something started may be of a title the library's lists don't have. */
+private fun AppNavigator.open(card: TitleCard) = open(
+    card.collection?.let { Screen.Collection(it.info.collectionId) }
+    ?: if (card.isSeries) Screen.SeriesDetails(card.series?.id ?: card.resume!!.seriesId!!)
+    else Screen.MovieDetails(card.movie?.id ?: card.resume!!.id)
+)
+
+private fun LibraryActions.goOn(item: ContinueWatchingItem) = play(item.id, ContinueWatching.playerTitle(item), item.positionMs)
+
+/** What the phone's cards do, given to [content], and the quick card a long press on one of them opens. */
+@Composable
+private fun PhoneTitles(home: MobileHomeUiState, navigator: AppNavigator, actions: LibraryActions, content: @Composable (PhoneTitleActions) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var quickCard by remember { mutableStateOf<TitleCard?>(null) }
+    val canPlayOnTv = actions.canPlayOnTv()
+    val titles = remember(home.continueWatching, navigator, actions, canPlayOnTv) {
+        suspend fun next(card: TitleCard): ContinueWatchingItem? = card.resume
+            ?: card.series?.id?.let { id -> home.continueWatching.find { it.seriesId == id } ?: actions.nextEpisode(id) }
+
+        PhoneTitleActions(
+            open = navigator::open,
+            play = { card ->
+                val film = card.movie
+                // A film's saved position is found when it is opened.
+                if (film != null) actions.play(film.id, film.title, card.resume?.positionMs ?: 0L)
+                else scope.launch { next(card)?.let(actions::goOn) ?: navigator.open(card) }
+            },
+            playOnTv = if (canPlayOnTv) {
+                { card ->
+                    val film = card.movie
+                    if (film != null) actions.playOnTv(film.id, film.title)
+                    else scope.launch { next(card)?.let { actions.playOnTv(it.id, ContinueWatching.playerTitle(it)) } }
+                }
+            } else null,
+            next = ::next,
+            quickLook = { quickCard = it }
+        )
+    }
+    content(titles)
+    quickCard?.let { PhoneQuickCard(it, titles, onClose = { quickCard = null }) }
+}
+
+/** The list button of [card]'s page; [onNewList] opens the TV's page for a new list's name. */
+@Composable
+private fun LibraryActions.listsFor(card: TitleCard, home: MobileHomeUiState, onNewList: (() -> Unit)?): ListMenuActions? {
+    val lists = lists ?: return null
+    return remember(card, home.lists) {
+        ListMenuActions(
+            listMenu(card, home.lists),
+            onSet = { listId, onList -> lists.setOnList(listId, card, onList) },
+            onNewList = { name -> onNewList?.invoke() ?: lists.create(name, card) }
+        )
+    }
+}
+
+/** The TV's tabs: Home stays under the others, so Back from any of them goes there. */
+private fun AppNavigator.openTab(tab: TvTab) {
+    val screen = when (tab) {
+        TvTab.HOME -> { back(); return }
+        TvTab.FILMS -> Screen.Grid(GridKind.FILMS)
+        TvTab.SERIES -> Screen.Grid(GridKind.SERIES)
+        TvTab.MY_LISTS -> Screen.MyLists
+        TvTab.SEARCH -> Screen.Search
+    }
+    if (current == Screen.Home) open(screen) else replace(screen)
 }
 
 private val NoTransition: ContentTransform = EnterTransition.None togetherWith ExitTransition.None
 
-/** The phone's Home with its bottom tabs (Home, Library, Search); the tab survives details and rotation. */
+/** The phone's Home with its bottom tabs (Home, Search, Library); the tab survives details and rotation. */
 @Composable
 private fun MobileHome(
     tab: MobileTab,
     onTabSelected: (MobileTab) -> Unit,
     home: MobileHomeUiState,
-    searchViewModel: SearchViewModel,
-    navigator: AppNavigator,
-    onContinueWatchingClick: (ContinueWatchingItem) -> Unit,
-    actions: LibraryActions
+    query: TitleQuery,
+    onQuery: (TitleQuery) -> Unit,
+    recentSearches: RecentSearches,
+    grouping: CollectionGrouping,
+    titles: PhoneTitleActions,
+    onAccountClick: () -> Unit,
+    actions: LibraryActions,
+    listId: String,
+    onList: (String) -> Unit
 ) {
+    var libraryKind by rememberSaveable { mutableStateOf(LibraryKind.FILMS) }
+    // Each tab keeps its scroll position while another one shows.
+    val tabs = rememberSaveableStateHolder()
     Scaffold(
         bottomBar = { MobileBottomNav(selectedTab = tab, onTabSelected = onTabSelected) },
         containerColor = ScreenBackground
     ) { innerPadding ->
-        when (tab) {
-            MobileTab.HOME -> MobileHomeScreen(
-                state = home,
-                onMovieClick = { movie -> navigator.open(Screen.MovieDetails(movie.id)) },
-                onSeriesClick = { series -> navigator.open(Screen.SeriesDetails(series.id)) },
-                onContinueWatchingClick = onContinueWatchingClick,
-                onPairTvClick = actions.pairTv,
-                onAccountClick = { navigator.open(Screen.Settings) },
-                modifier = Modifier.padding(innerPadding),
-                onContinueWatchingPlayOnTv = if (actions.canPlayOnTv()) {
-                    { item -> actions.playOnTv(item.id, ContinueWatching.playerTitle(item)) }
-                } else null,
-                tvLinked = actions.canPlayOnTv()
-            )
-            MobileTab.LIBRARY -> FullLibraryGridScreen(
-                movies = home.movies,
-                series = home.series,
-                onMovieClick = { movie -> navigator.open(Screen.MovieDetails(movie.id)) },
-                onSeriesClick = { series -> navigator.open(Screen.SeriesDetails(series.id)) },
-                modifier = Modifier.padding(innerPadding),
-                filmStates = home.filmStates,
-                seriesStates = home.seriesStates
-            )
-            MobileTab.SEARCH -> {
-                val search by searchViewModel.uiState.collectAsStateWithLifecycle()
-                SearchScreen(
-                    state = search,
-                    onQueryChange = searchViewModel::onQueryChanged,
-                    onClearQuery = searchViewModel::clearQuery,
-                    onMovieClick = { movie -> navigator.open(Screen.MovieDetails(movie.id)) },
-                    onSeriesClick = { series -> navigator.open(Screen.SeriesDetails(series.id)) },
+        tabs.SaveableStateProvider(tab) {
+            when (tab) {
+                MobileTab.HOME -> MobileHomeScreen(
+                    state = home,
+                    actions = titles,
+                    onSeeAll = { kind ->
+                        libraryKind = kind
+                        if (kind == LibraryKind.LISTS) onList(UserListEntity.WATCHLIST_ID)
+                        onTabSelected(MobileTab.LIBRARY)
+                    },
+                    onPairTvClick = actions.pairTv,
+                    onAccountClick = onAccountClick,
+                    // The picture goes under the status bar.
+                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                    tvLinked = titles.playOnTv != null
+                )
+                MobileTab.LIBRARY -> FullLibraryGridScreen(
+                    films = home.filmCards,
+                    series = home.seriesCards,
+                    kind = libraryKind,
+                    onKind = { libraryKind = it },
+                    actions = titles,
+                    modifier = Modifier.padding(innerPadding),
+                    listCount = home.lists.size,
+                    lists = { PhoneLists(home.lists, listId, onList, titles, actions.lists) },
+                    topButtons = { PhoneTopButtons(home.account, titles.playOnTv != null, actions.pairTv, onAccountClick) },
+                    collections = home.collections,
+                    grouping = grouping
+                )
+                MobileTab.SEARCH -> SearchScreen(
+                    query = query,
+                    onQuery = onQuery,
+                    library = remember(home.filmCards, home.seriesCards) { home.filmCards + home.seriesCards },
+                    recent = recentSearches.words,
+                    onSearched = { recentSearches.add(query) },
+                    actions = titles,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -304,7 +491,7 @@ private fun MovieDetailsEntry(
     homeState: StateFlow<MobileHomeUiState>,
     newViewModel: () -> DetailsViewModel,
     actions: LibraryActions,
-    onBack: () -> Unit
+    navigator: AppNavigator
 ) {
     val viewModel = viewModel { newViewModel() }
     LaunchedEffect(viewModel, id) { viewModel.loadMovie(id) }
@@ -317,19 +504,40 @@ private fun MovieDetailsEntry(
     } else {
         PerfScreenTimer("movieDetails", key = id, ready = state.movie?.id == id && !state.isLoading)
         val play = { startPos: Long -> actions.play(id, movie.title, startPos) }
+        val home by homeState.collectAsStateWithLifecycle()
+        val related = remember(movie, home.movies, home.progress) { relatedTitles(TitleCard(movie), home.filmCards) }
+        val collection = remember(movie, home.collections) { home.collections.containing(movie) }
+        val lists = actions.listsFor(TitleCard(movie), home, if (isTv) { { navigator.open(Screen.ListName(movieId = id)) } } else null)
         if (isTv) {
-            TvMovieDetailsScreen(movie = movie, progress = state.progress, infoLines = state.infoLines, onPlayClick = play)
-        } else {
-            MovieDetailsScreen(
+            TvMovieDetailsScreen(
                 movie = movie,
                 progress = state.progress,
-                infoLines = state.infoLines,
+                copies = state.copies,
+                related = related,
+                onRelatedClick = navigator::open,
                 onPlayClick = play,
-                onBackClick = onBack,
-                onPlayOnTvClick = if (actions.canPlayOnTv()) {
-                    { actions.playOnTv(id, movie.title) }
-                } else null
+                lists = lists,
+                collection = collection,
+                onCollectionClick = { navigator.open(it.card) }
             )
+        } else {
+            PhoneTitles(home, navigator, actions) { titles ->
+                MovieDetailsScreen(
+                    movie = movie,
+                    progress = state.progress,
+                    copies = state.copies,
+                    related = related,
+                    cardActions = titles,
+                    onPlayClick = play,
+                    onBackClick = { navigator.back() },
+                    onPlayOnTvClick = if (actions.canPlayOnTv()) {
+                        { actions.playOnTv(id, movie.title) }
+                    } else null,
+                    onPairTvClick = actions.pairTv,
+                    lists = lists,
+                    collection = collection
+                )
+            }
         }
     }
 }
@@ -342,7 +550,7 @@ private fun SeriesDetailsEntry(
     homeState: StateFlow<MobileHomeUiState>,
     newViewModel: () -> DetailsViewModel,
     actions: LibraryActions,
-    onBack: () -> Unit,
+    navigator: AppNavigator,
     onNamingCheck: (() -> Unit)? = null
 ) {
     val viewModel = viewModel { newViewModel() }
@@ -360,26 +568,36 @@ private fun SeriesDetailsEntry(
                 actions.play(fileId, episodeTitle(series.title, episode), episode.positionMs)
             }
         }
+        val home by homeState.collectAsStateWithLifecycle()
+        val lists = actions.listsFor(TitleCard(series = series), home, if (isTv) { { navigator.open(Screen.ListName(seriesId = id)) } } else null)
         if (isTv) {
             TvSeriesDetailsScreen(
                 series = series,
                 state = state,
                 onSeasonSelect = viewModel::selectSeason,
                 onEpisodeClick = playEpisode,
-                onNamingCheckClick = onNamingCheck
+                onNamingCheckClick = onNamingCheck,
+                lists = lists
             )
         } else {
-            SeriesDetailsScreen(
-                series = series,
-                state = state,
-                onSeasonSelect = viewModel::selectSeason,
-                onEpisodeClick = playEpisode,
-                onBackClick = onBack,
-                onPlayOnTvClick = if (actions.canPlayOnTv()) {
-                    { episode -> episode.id?.takeIf { it.isNotEmpty() }?.let { actions.playOnTv(it, episodeTitle(series.title, episode)) } }
-                } else null,
-                onNamingCheckClick = onNamingCheck
-            )
+            val related = remember(series, home.series, home.progress) { relatedTitles(TitleCard(series = series), home.seriesCards) }
+            PhoneTitles(home, navigator, actions) { titles ->
+                SeriesDetailsScreen(
+                    series = series,
+                    state = state,
+                    onSeasonSelect = viewModel::selectSeason,
+                    onEpisodeClick = playEpisode,
+                    onBackClick = { navigator.back() },
+                    related = related,
+                    cardActions = titles,
+                    onPlayOnTvClick = if (actions.canPlayOnTv()) {
+                        { episode -> episode.id?.takeIf { it.isNotEmpty() }?.let { actions.playOnTv(it, episodeTitle(series.title, episode)) } }
+                    } else null,
+                    onPairTvClick = actions.pairTv,
+                    onNamingCheckClick = onNamingCheck,
+                    lists = lists
+                )
+            }
         }
     }
 }

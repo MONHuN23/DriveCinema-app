@@ -1,188 +1,147 @@
 package com.drivecinema.app.ui.tv.grid
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.drivecinema.app.ui.tv.TvInitialFocus
-import com.drivecinema.app.ui.tv.rememberTvReturnFocus
-import com.drivecinema.app.ui.tv.home.TvPosterCard
-import com.drivecinema.app.ui.tv.home.TvAmbientBackdrop
-import com.drivecinema.app.ui.tv.home.TvAmbientBackdropState
-import com.drivecinema.app.ui.tv.home.trackDpadHold
+import com.drivecinema.app.core.browse.TitleCard
+import com.drivecinema.app.core.browse.TitleCollection
+import com.drivecinema.app.core.browse.catalogEntries
+import com.drivecinema.app.core.browse.groupCollections
+import com.drivecinema.app.core.metadata.CatalogClassifier
+import com.drivecinema.app.core.metadata.CatalogFilter
+import com.drivecinema.app.core.metadata.CatalogSort
+import com.drivecinema.app.core.metadata.FormatCategory
+import com.drivecinema.app.core.metadata.WatchFilterLabels
+import com.drivecinema.app.theme.DcColors
+import com.drivecinema.app.theme.DcTheme
+import com.drivecinema.app.ui.collections.CollectionGrouping
+import com.drivecinema.app.ui.design.DcButton
+import com.drivecinema.app.ui.design.DcButtonKind
+import com.drivecinema.app.ui.design.DcSwitchRow
+import com.drivecinema.app.ui.icons.TvLineIcons
+import com.drivecinema.app.ui.mobile.home.AccountUiState
+import com.drivecinema.app.ui.navigation.GridKind
+import com.drivecinema.app.ui.search.CatalogFilterSaver
+import com.drivecinema.app.ui.tv.TvChoiceMenu
+import com.drivecinema.app.ui.tv.TvFilterChip
+import com.drivecinema.app.ui.tv.TvFilterChips
+import com.drivecinema.app.ui.tv.home.TvTab
 
-object TvCollectionGridDefaults {
-    const val ColumnCount: Int = 6
-    val BackgroundCanvas = Color(0xFF0C0D10)
-    val FocusBorderColor = Color(0xFF4D88FF)
-}
+private enum class TvGridMenu { SORT, SHOW }
 
-data class TvGridItem(
-    val id: String,
-    val title: String,
-    val posterPath: String?,
-    val backdropPath: String?
-)
-
+/**
+ * The Films or Series grid (FEAT-014): the formats with the sort and watch-state menus over a [TvTitleGrid]. Genres have
+ * tiles in search. The filters are saved with the screen, so Back from a title finds them and its card.
+ */
 @Composable
 fun TvCollectionGridScreen(
-    title: String,
-    items: List<TvGridItem>,
-    onItemClick: (TvGridItem) -> Unit,
-    onBackClick: () -> Unit,
-    modifier: Modifier = Modifier
+    kind: GridKind,
+    titles: List<TitleCard>,
+    onCardClick: (TitleCard) -> Unit,
+    onTab: (TvTab) -> Unit,
+    modifier: Modifier = Modifier,
+    account: AccountUiState = AccountUiState(),
+    onAccountClick: (() -> Unit)? = null,
+    collections: List<TitleCollection> = emptyList(),
+    grouping: CollectionGrouping = remember { CollectionGrouping() }
 ) {
-    val backdrop = remember { TvAmbientBackdropState() }
-    val sortedItems = remember(items) { items.sortedBy { it.title.lowercase() } }
-    val firstItemFocusRequester = remember { FocusRequester() }
-    // Back from a title lands on its card (Task M.3). Only once the grid has items: a sync that adds a film no
-    // longer pulls focus back to the first card.
-    val returnFocus = rememberTvReturnFocus()
-
-    TvInitialFocus(returnFocus, ready = sortedItems.isNotEmpty()) {
-        firstItemFocusRequester.requestFocus()
+    val listState = rememberLazyListState()
+    var chosen by rememberSaveable(stateSaver = CatalogFilterSaver) { mutableStateOf(CatalogFilter()) }
+    var menu by remember { mutableStateOf<TvGridMenu?>(null) }
+    val entries = remember(titles) { catalogEntries(titles) }
+    val formats = remember(entries) {
+        FormatCategory.entries.filter { format -> format == FormatCategory.ALL || entries.any { it.format == format } }
+    }
+    // A format the library doesn't have (any more) filters nothing.
+    val filter = chosen.copy(format = chosen.format.takeIf { it in formats } ?: FormatCategory.ALL)
+    val matching = remember(entries, filter) { CatalogClassifier.apply(entries, filter) }
+    val shown = remember(matching, collections, grouping.isOn) {
+        if (grouping.isOn) groupCollections(matching, collections, filter.sort) else matching.map { it.item }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(TvCollectionGridDefaults.BackgroundCanvas)
-            .trackDpadHold(backdrop)
-    ) {
-        // Ambient backdrop of the focused card, once focus has rested (Task M.1)
-        TvAmbientBackdrop(
-            state = backdrop,
-            height = 450.dp,
-            topScrimColor = Color(0x660C0D10),
-            label = "tv_grid_backdrop_crossfade"
-        )
+    val formatFocus = remember { FocusRequester() }
+    val sortFocus = remember { FocusRequester() }
+    val showFocus = remember { FocusRequester() }
+    val hasChips = formats.size > 1
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 48.dp, vertical = 24.dp)
-        ) {
-            // Header Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TvBackButton(onClick = onBackClick)
+    fun update(new: CatalogFilter) {
+        chosen = new
+        // Otherwise the list stays where the last choice was scrolled to.
+        listState.requestScrollToItem(0)
+    }
 
-                Spacer(modifier = Modifier.width(20.dp))
+    fun closeMenu() {
+        runCatching { (if (menu == TvGridMenu.SORT) sortFocus else showFocus).requestFocus() }
+        menu = null
+    }
 
-                Text(
-                    text = title,
-                    color = Color(0xFFF0F2F5),
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Text(
-                    text = "(${sortedItems.size})",
-                    color = Color(0xFF9AA0A6),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium
-                )
+    TvTitleGrid(
+        tab = if (kind == GridKind.FILMS) TvTab.FILMS else TvTab.SERIES,
+        shown = shown,
+        ready = titles.isNotEmpty(),
+        barFocus = if (hasChips) formatFocus else sortFocus,
+        listState = listState,
+        onCardClick = onCardClick,
+        onTab = onTab,
+        account = account,
+        onAccountClick = onAccountClick,
+        modifier = modifier,
+        showsRating = filter.sort == CatalogSort.RATING,
+        empty = { button ->
+            if (titles.isNotEmpty()) {
+                Text("Nothing matches these filters", style = DcTheme.type.title, color = DcColors.Text2)
+                DcButton("Clear filters", onClick = { update(filter.cleared()) }, kind = DcButtonKind.Secondary, modifier = button.testTag("tv_grid_clear"))
             }
-
-            // 6-Column A-Z Grid
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(TvCollectionGridDefaults.ColumnCount),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(sortedItems, key = { _, item -> item.id }) { index, item ->
-                    val itemModifier = if (index == 0) {
-                        Modifier.focusRequester(firstItemFocusRequester)
-                    } else {
-                        Modifier
+        },
+        menus = { place ->
+            when (menu) {
+                TvGridMenu.SORT -> TvChoiceMenu("Sort by", CatalogSort.entries, filter.sort, { it.label }, { update(filter.copy(sort = it)); closeMenu() }, ::closeMenu, place)
+                TvGridMenu.SHOW -> TvChoiceMenu(
+                    "Show", WatchFilterLabels.keys.toList(), filter.watchState, WatchFilterLabels::getValue,
+                    { update(filter.copy(watchState = it)); closeMenu() }, ::closeMenu, place, width = 312.dp,
+                    footer = if (collections.isEmpty()) null else {
+                        {
+                            DcSwitchRow(
+                                "Group collections", grouping.isOn,
+                                { on ->
+                                    grouping.turn(on)
+                                    listState.requestScrollToItem(0)
+                                },
+                                Modifier.testTag("tv_group_collections"), icon = TvLineIcons.Stack
+                            )
+                        }
                     }
-
-                    TvPosterCard(
-                        title = item.title,
-                        posterPath = item.posterPath,
-                        backdropPath = item.backdropPath,
-                        onClick = {
-                            returnFocus.opened(item.id)
-                            onItemClick(item)
-                        },
-                        onFocusChange = backdrop::onCardFocused,
-                        modifier = itemModifier.then(returnFocus.modifierFor(item.id))
-                    )
-                }
+                )
+                null -> Unit
             }
         }
-    }
-}
-
-@Composable
-fun TvBackButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (isFocused) Color(0xFF2A2D35) else Color(0xFF16181D))
-            .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) TvCollectionGridDefaults.FocusBorderColor else Color.Transparent,
-                shape = RoundedCornerShape(8.dp)
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .focusable(interactionSource = interactionSource)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
     ) {
+        if (hasChips) TvFilterChips(formats, filter.format, { it.label }, "tv_format", formatFocus) { update(filter.copy(format = it)) }
         Text(
-            text = "← Back",
-            color = if (isFocused) Color.White else Color(0xFFB0B3B8),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium
+            // Films, whether they are in stacks or not.
+            if (matching.size == 1) "1 title" else "${matching.size} titles",
+            style = DcTheme.type.caption, color = DcColors.Text3,
+            modifier = Modifier.padding(start = 8.dp).weight(1f).testTag("tv_grid_count")
+        )
+        TvFilterChip(
+            "Sort: ${filter.sort.label}", selected = false, onClick = { menu = TvGridMenu.SORT },
+            Modifier.focusRequester(sortFocus).testTag("tv_grid_sort"), TvLineIcons.ChevronDown
+        )
+        TvFilterChip(
+            "Show: ${WatchFilterLabels.getValue(filter.watchState)}", selected = filter.watchState != null, onClick = { menu = TvGridMenu.SHOW },
+            Modifier.focusRequester(showFocus).testTag("tv_grid_watch"), TvLineIcons.ChevronDown
         )
     }
 }

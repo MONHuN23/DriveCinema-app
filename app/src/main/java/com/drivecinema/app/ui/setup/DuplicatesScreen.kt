@@ -1,86 +1,66 @@
 package com.drivecinema.app.ui.setup
 
-import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.drivecinema.app.core.database.dao.MediaSourceDao
-import com.drivecinema.app.core.database.entity.MediaItemEntity
-import com.drivecinema.app.core.database.entity.MediaType
+import com.drivecinema.app.core.local.DuplicateCandidate
+import com.drivecinema.app.core.local.DuplicateReview
+import com.drivecinema.app.theme.DcColors
+import com.drivecinema.app.theme.DcTheme
+import com.drivecinema.app.ui.design.DcFocusRoom
+import com.drivecinema.app.ui.design.DcFocusRoomScrolling
+import com.drivecinema.app.ui.design.DcPill
+import com.drivecinema.app.ui.design.DcTokens
+import com.drivecinema.app.ui.design.DcTopBar
+import com.drivecinema.app.ui.icons.AppIcons
+import com.drivecinema.app.ui.naming.NamingCard
+import com.drivecinema.app.ui.naming.NamingPoster
+import com.drivecinema.app.ui.naming.NamingRow
 
-data class DuplicateCandidate(val mediaItemId: String, val label: String)
+private const val TITLE = "Possible duplicates"
+private const val INTRO = "Same title? Then the local copy plays, and both share watch progress."
+private const val NOTHING_LEFT = "Nothing to review."
 
-data class DuplicateReview(
-    val sourceKey: String,
-    val fileName: String,
-    val localLabel: String,
-    val candidates: List<DuplicateCandidate>
-)
-
-object DuplicateReviews {
-    fun label(item: MediaItemEntity): String = when (item.type) {
-        MediaType.MOVIE -> if (item.year != null) "${item.title} (${item.year})" else item.title
-        MediaType.EPISODE -> "S%02dE%02d · %s".format(item.seasonNumber ?: 1, item.episodeNumber ?: 1, item.title)
-    }
-
-    /** Readable file name from a SAF document URI (".../document/primary%3AMovies%2FDune.mkv" → "Dune.mkv"). */
-    fun fileName(sourceKey: String): String {
-        val decoded = Uri.decode(Uri.parse(sourceKey).lastPathSegment ?: sourceKey)
-        return decoded.substringAfterLast('/').substringAfterLast(':')
-    }
-
-    suspend fun load(dao: MediaSourceDao): List<DuplicateReview> =
-        dao.getPendingMatches().mapNotNull { pending ->
-            val source = dao.getSource(pending.sourceKey) ?: return@mapNotNull null
-            val local = dao.getItemsByIds(listOf(source.mediaItemId)).firstOrNull()
-            val candidates = dao.getItemsByIds(pending.candidateItemIds.split(',').filter { it.isNotBlank() })
-                .filter { it.id != source.mediaItemId }
-                .map { DuplicateCandidate(it.id, label(it)) }
-            if (candidates.isEmpty()) return@mapNotNull null
-            DuplicateReview(
-                sourceKey = pending.sourceKey,
-                fileName = fileName(pending.sourceKey),
-                localLabel = local?.let { label(it) } ?: fileName(pending.sourceKey),
-                candidates = candidates
-            )
-        }
-}
-
-/** Lets the user decide on local copies that might be the same film/episode as an existing title. */
+/**
+ * Local copies that might be the same film or episode as a title already in the library (FEAT-012): a list on the
+ * phone, one at a time on the TV. A file with several possible titles offers each of them.
+ */
 @Composable
 fun DuplicatesScreen(
     reviews: List<DuplicateReview>,
@@ -89,77 +69,56 @@ fun DuplicatesScreen(
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val backFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        try {
-            backFocus.requestFocus()
-        } catch (_: IllegalStateException) {
-        }
-    }
+    if (DcTheme.formFactor.isTv) TvDuplicates(reviews, onSameTitle, onKeepSeparate, onBackClick, modifier)
+    else PhoneDuplicates(reviews, onSameTitle, onKeepSeparate, onBackClick, modifier)
+}
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFF0C0D10))
-            .statusBarsPadding(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+@Composable
+private fun PhoneDuplicates(
+    reviews: List<DuplicateReview>,
+    onSameTitle: (String, String) -> Unit,
+    onKeepSeparate: (String) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier
+) {
+    Column(modifier.fillMaxSize().background(DcColors.Canvas)) {
+        DcTopBar(TITLE, onBack = onBack)
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 820.dp),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            Modifier.fillMaxSize().testTag("duplicates_list"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item(key = "header") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ReviewButton("← Back", primary = false, onClick = onBackClick, modifier = Modifier.focusRequester(backFocus))
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column {
-                        Text("Possible duplicates", color = Color(0xFFF0F2F5), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "A file in your local folder looks like a title you already have. Same title → it plays the " +
-                                "local copy and shares watch progress.",
-                            color = Color(0xFF9AA0A6),
-                            fontSize = 13.sp
-                        )
-                    }
-                }
+            item(key = "intro", contentType = "text") {
+                Text(
+                    if (reviews.isEmpty()) NOTHING_LEFT else INTRO,
+                    style = DcTheme.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                    color = DcColors.Text2,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
             }
-            if (reviews.isEmpty()) {
-                item(key = "empty") {
-                    Text("Nothing to review.", color = Color(0xFFB0B3B8), fontSize = 15.sp)
-                }
-            }
-            items(reviews, key = { it.sourceKey }) { review ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF16181D))
-                        .border(1.dp, Color(0xFF22252C), RoundedCornerShape(12.dp))
-                        .padding(18.dp)
-                ) {
-                    Text("Local file", color = Color(0xFF9AA0A6), fontSize = 12.sp)
-                    Text(review.fileName, color = Color(0xFFF0F2F5), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("Is it the same as:", color = Color(0xFFD0D3D8), fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    review.candidates.forEach { candidate ->
-                        ReviewButton(
-                            text = "Yes — ${candidate.label}",
-                            primary = true,
-                            onClick = { onSameTitle(review.sourceKey, candidate.mediaItemId) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
+            items(reviews, key = { it.sourceKey }, contentType = { "review" }) { review ->
+                NamingCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(AppIcons.InsertDriveFile, contentDescription = "Local file", tint = DcColors.Text2, modifier = Modifier.size(22.dp))
+                        Text(review.fileName, style = DcTheme.type.body.copy(fontFamily = FontFamily.Monospace), color = DcColors.Text1)
                     }
-                    ReviewButton(
-                        text = "No — keep \"${review.localLabel}\" separate",
-                        primary = false,
-                        onClick = { onKeepSeparate(review.sourceKey) },
-                        modifier = Modifier.fillMaxWidth()
+                    val only = review.candidates.singleOrNull()
+                    Text(
+                        if (only != null) "Is it the same as this?" else "Is it the same as one of these?",
+                        style = DcTheme.type.body,
+                        color = DcColors.Text2,
+                        modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        review.candidates.forEach { candidate ->
+                            Candidate(candidate)
+                            if (only == null) SameButton(candidate, Modifier.fillMaxWidth()) { onSameTitle(review.sourceKey, candidate.mediaItemId) }
+                        }
+                    }
+                    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (only != null) SameButton(only, Modifier.weight(1f)) { onSameTitle(review.sourceKey, only.mediaItemId) }
+                        DcPill("Keep separate", onClick = { onKeepSeparate(review.sourceKey) }, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -167,29 +126,131 @@ fun DuplicatesScreen(
 }
 
 @Composable
-private fun ReviewButton(text: String, primary: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    isFocused -> Color(0xFF2B4C8C)
-                    primary -> Color(0x334D88FF)
-                    else -> Color(0xFF1E2128)
-                }
-            )
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White else if (primary) Color(0xFF4D88FF) else Color(0xFF2A2E39),
-                shape = RoundedCornerShape(8.dp)
-            )
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        contentAlignment = Alignment.CenterStart
+private fun SameButton(candidate: DuplicateCandidate, modifier: Modifier, onClick: () -> Unit) {
+    DcPill("Yes, same", onClick, modifier.semantics { contentDescription = "Yes, same as ${candidate.label}" }, white = true, icon = AppIcons.Check)
+}
+
+@Composable
+private fun Candidate(candidate: DuplicateCandidate) {
+    Row(
+        Modifier.fillMaxWidth().background(DcColors.Surface2, RoundedCornerShape(12.dp)).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(text, color = if (isFocused) Color.White else if (primary) Color(0xFF8AB4FF) else Color(0xFFB0B3B8), fontSize = 14.sp)
+        NamingPoster(candidate.posterPath, 52.dp)
+        Column(Modifier.weight(1f)) {
+            Text(candidate.title, style = DcTheme.type.label.copy(fontSize = 16.sp, lineHeight = 22.sp), color = DcColors.Text1)
+            Text(candidate.detail, style = DcTheme.type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp), color = DcColors.Text2)
+        }
+    }
+}
+
+@Composable
+private fun TvDuplicates(
+    reviews: List<DuplicateReview>,
+    onSameTitle: (String, String) -> Unit,
+    onKeepSeparate: (String) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier
+) {
+    // How many there were when the screen opened, for "2 of 3".
+    var total by rememberSaveable { mutableIntStateOf(reviews.size) }
+    LaunchedEffect(reviews.size) { if (reviews.size > total) total = reviews.size }
+    val review = reviews.firstOrNull()
+    val first = remember { FocusRequester() }
+    LaunchedEffect(review?.sourceKey) {
+        withFrameNanos { }
+        runCatching { first.requestFocus() }
+    }
+    Column(modifier.fillMaxSize().background(DcColors.Canvas).padding(horizontal = 48.dp).padding(top = 32.dp, bottom = 30.dp)) {
+        Text(TITLE, style = DcTheme.type.headline, color = DcColors.Text1, modifier = Modifier.semantics { heading() })
+        Text(if (review == null) NOTHING_LEFT else INTRO, style = DcTheme.type.body, color = DcColors.Text2, modifier = Modifier.padding(top = 2.dp))
+        if (review == null) {
+            DcPill("Back", onClick = onBack, white = true, height = 52.dp, modifier = Modifier.padding(top = 24.dp).focusRequester(first))
+            return@Column
+        }
+        val only = review.candidates.singleOrNull()
+        key(review.sourceKey) {
+            Row(Modifier.padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                LocalFile(review, Modifier.weight(1f))
+                Icon(AppIcons.SwapHoriz, contentDescription = null, tint = DcColors.Text2, modifier = Modifier.size(32.dp))
+                if (only != null) {
+                    LibraryTitle(only, Modifier.weight(1f))
+                } else {
+                    DcFocusRoomScrolling {
+                        Column(
+                            Modifier.weight(1f).heightIn(max = 270.dp).verticalScroll(rememberScrollState()).padding(DcFocusRoom),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Choose the one it is", style = DcTheme.type.body, color = DcColors.Text2)
+                            review.candidates.forEachIndexed { index, candidate ->
+                                NamingRow(
+                                    onClick = { onSameTitle(review.sourceKey, candidate.mediaItemId) },
+                                    container = DcColors.Surface1,
+                                    leading = { NamingPoster(candidate.posterPath, 44.dp) },
+                                    modifier = if (index == 0) Modifier.focusRequester(first) else Modifier
+                                ) {
+                                    Text(candidate.title, style = DcTheme.type.rowTitle, color = DcColors.Text1)
+                                    Text(candidate.detail, style = DcTheme.type.body, color = DcColors.Text2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.padding(top = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                if (only != null) {
+                    DcPill(
+                        "Yes, same",
+                        onClick = { onSameTitle(review.sourceKey, only.mediaItemId) },
+                        white = true,
+                        icon = AppIcons.Check,
+                        height = 52.dp,
+                        modifier = Modifier.focusRequester(first)
+                    )
+                }
+                DcPill("No, keep separate", onClick = { onKeepSeparate(review.sourceKey) }, height = 52.dp)
+                if (total > 1) Text(
+                    "${(total - reviews.size + 1).coerceAtLeast(1)} of ${maxOf(total, reviews.size)}",
+                    style = DcTheme.type.body,
+                    color = DcColors.Text2,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalFile(review: DuplicateReview, modifier: Modifier) {
+    Column(modifier.heightIn(min = 244.dp).background(DcColors.Surface1, RoundedCornerShape(DcTokens.Radius.CARD.dp)).padding(24.dp), verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(64.dp).background(DcColors.Surface3, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.InsertDriveFile, contentDescription = null, tint = DcColors.Text2, modifier = Modifier.size(33.dp))
+        }
+        Text("Local file", style = DcTheme.type.body, color = DcColors.Text2, modifier = Modifier.padding(top = 20.dp))
+        Text(
+            review.fileName,
+            style = DcTheme.type.body.copy(fontSize = 20.sp, lineHeight = 26.sp, fontFamily = FontFamily.Monospace),
+            color = DcColors.Text1,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+        )
+        if (review.folder.isNotEmpty()) Text(review.folder, style = DcTheme.type.body, color = DcColors.Text2)
+    }
+}
+
+@Composable
+private fun LibraryTitle(candidate: DuplicateCandidate, modifier: Modifier) {
+    Row(
+        modifier.background(DcColors.Surface1, RoundedCornerShape(DcTokens.Radius.CARD.dp)).padding(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        NamingPoster(candidate.posterPath, 136.dp)
+        Column(Modifier.weight(1f)) {
+            Text("In your library", style = DcTheme.type.body, color = DcColors.Text2)
+            Text(candidate.title, style = DcTheme.type.title.copy(fontSize = 24.sp, lineHeight = 30.sp), color = DcColors.Text1)
+            Text(candidate.detail, style = DcTheme.type.body, color = DcColors.Text2)
+        }
     }
 }

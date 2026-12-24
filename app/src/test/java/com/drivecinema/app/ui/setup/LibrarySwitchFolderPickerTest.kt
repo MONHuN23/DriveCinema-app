@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
  * Settings' own Switch library folder row is tested in `SettingsScreenTest`.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class LibrarySwitchFolderPickerTest {
 
     @get:Rule
@@ -52,6 +52,7 @@ class LibrarySwitchFolderPickerTest {
         // The phone (UI polish): the current folder says so, and the top bar's Back cancels the switch.
         composeTestRule.onNodeWithText("Current library").assertIsDisplayed()
         composeTestRule.onNodeWithText("Streaming").performClick()
+        composeTestRule.onNodeWithText("Use Streaming").performClick()
         assertEquals("rootB", selected?.id)
         composeTestRule.onNodeWithContentDescription("Back").performClick()
         assertTrue(cancelled)

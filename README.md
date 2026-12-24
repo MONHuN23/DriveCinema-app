@@ -7,45 +7,86 @@ You put your videos in a Google Drive folder; DriveCinema turns them into a libr
 seasons and episodes, and plays them. There is no server and no account other than your own Google account: the
 apps talk directly to Google Drive (read-only) and to TMDB for artwork.
 
+![DriveCinema on the desktop: Home with Continue Watching](screenshots/pc-home.jpg)
+
 > **Status: beta.** Built and used by one person so far. Expect rough edges, and please report them.
+
+## Screenshots
+
+### Android TV
+
+![TV Home: Continue Watching and Top Rated](screenshots/tv-home.jpg)
+
+| Films, with collections as one card | A series and its episodes |
+| :---: | :---: |
+| ![TV Films page](screenshots/tv-films.jpg) | ![TV series page](screenshots/tv-series.jpg) |
+
+### Android phone
+
+| Home | Series | Library |
+| :---: | :---: | :---: |
+| ![Phone Home](screenshots/phone-home.jpg) | ![Phone series page](screenshots/phone-series.jpg) | ![Phone Library](screenshots/phone-library.jpg) |
+
+### Desktop
+
+![Desktop series page](screenshots/pc-series.jpg)
+
+<sub>Posters and backdrops come from TMDB and belong to their owners. DriveCinema comes with no films or series: it
+shows what is in your own Drive and folders.</sub>
 
 ## Features
 
-- Library with posters, backdrops and descriptions (from TMDB), films and series with seasons.
-- **Continue Watching**: one card per series, with **Up next** after you finish an episode.
-- **Watched** marks on episodes; resume where you stopped, on the same device.
-- **Next Episode** button (and the remote's Next key).
+### Browse
+- Library with posters, backdrops, ratings and descriptions (from TMDB), films and series with seasons.
+- **Filter and sort** films and series: anime, animated or live action, and watched or not; by genre on the desktop.
+- **Film collections**: films that belong together are one card in Films, with a page of their own in release order.
+- **Watchlist and your own lists** of films and series, on the phone, TV and desktop.
+- **Previews** (desktop and TV): rest on a film's card and it starts to play in it, muted, with sound or not at all.
+  Off by default on the TV.
 - **Android TV**: remote-friendly 10-foot UI. Sign in on the TV by **pairing with your phone** (PIN, local network
   only), no typing.
+
+### Watch
+- **Continue Watching**: one card per series, with **Up next** after you finish an episode.
+- **Watched** marks on episodes; resume where you stopped.
+- **Next Episode** button (and the remote's Next key), also offered over the end credits; it never moves on by itself.
+- **Skip Intro** button on episodes whose intro times are known (from SkipDB / IntroDB, like the credits times); can be
+  turned off.
 - Audio track choice; Dolby (AC-3, E-AC-3), DTS and TrueHD sound on phones and TVs without their own decoder (e.g.
   Pixel), through a built-in software decoder; a clear warning when a device can't decode a video or audio format.
 - **Subtitles inside the video** (e.g. the tracks of an MKV file): pick one or turn them off in the player, on the
   phone, TV and desktop.
-- **Skip Intro** button on episodes whose intro times are known (from SkipDB / IntroDB); can be turned off.
-- **Desktop app** for Linux (`.deb` for Debian/Ubuntu, `.rpm` for Fedora) and Windows (`.msi` installer, no admin
-  rights needed).
-- **Sync with my devices** (optional): watch progress and watched marks follow you between your phone, TV and
-  desktop, through a private app folder in your own Drive.
+
+### Your devices together
+- **Sync with my devices** (optional): watch progress, watched marks and your lists follow you between your phone,
+  TV and desktop, through a private app folder in your own Drive.
 - **Play on TV:** pick a film or episode on the phone and it starts on the paired TV.
-- **Naming helper and Naming check:** shows how to name a film or series folder so it gets the right poster, and
-  lists the folders in your library that won't match.
-- Local folders as an extra source, merged with the Drive library: on desktop, and on the phone. TVs only if their
-  firmware has Android's system folder picker.
 - **Stream from your PC:** phones, TVs and other computers at home play the videos in a desktop's local folders over
   the home network, without uploading them to Drive (pair each device once with a code; away from home only through
   a VPN such as Tailscale).
-- **Import to Drive (desktop, optional):** new videos in local folders you choose are uploaded to the right Drive
-  folder (Films / Series / Season) once they have finished downloading or copying.
-- Otherwise read-only: DriveCinema never changes, moves or deletes your files. Only the desktop's Import to Drive
-  uploads, and only when you turn it on.
 
-**Not yet:** subtitles in separate files (`.srt` / `.vtt` next to the video on Drive).
+### Local folders and uploads
+- Local folders as an extra source, merged with the Drive library: on desktop, and on the phone. TVs only if their
+  firmware has Android's system folder picker.
+- **One Folders page (desktop):** add a folder once, then switch on **Stream**, **Upload to Drive** or both for it.
+  Downloads show under their real film and series names, while the files themselves stay untouched.
+- **Upload to Drive (desktop, optional):** new videos go to the right Drive folder (Films / Series / Season) under the
+  right name, once they have finished downloading or copying. When the app isn't sure what a file is, it asks. Uploads
+  can be paused and slowed down, and wait when Drive is full.
 
-## Coming next
+### Names in order
+- **Naming helper and Naming check:** shows how to name a film or series folder so it gets the right poster, and
+  lists the folders in your library that won't match. The desktop app can create the folders on Drive for you; from the
+  phone or TV you can ask it to (with **Sync with my devices** on).
+- **Rename a whole series (desktop):** drop its folder or episodes on the Naming helper, or choose **Fix on Drive**,
+  check the new names, and confirm. It renames on your computer or on Drive, or uploads under the right name, and the
+  last batch can be undone. Files with meaningless names are recognised from what is inside them and, with your own free
+  OpenSubtitles key, from their fingerprint.
 
-Planned, not built yet, in no fixed order:
+DriveCinema never deletes your files, and only the desktop app renames, moves or uploads them, when you turn it on or
+confirm it.
 
-- **Subtitle files:** `.srt` / `.vtt` files next to the video.
+**Not yet:** subtitles in separate files (`.srt` / `.vtt` next to the video).
 
 ## 1. Prepare your Google Drive
 
@@ -66,8 +107,8 @@ Streaming/
             └── Breaking Bad - S02E01.mkv
 ```
 
-- Films: `Title (Year).mkv`. The year is what makes the poster match.
-- Episodes: anything with `S01E02` in the name.
+- Films: `Title (Year).mkv`, or any file name in a folder named `Title (Year)`. The year is what makes the poster match.
+- Episodes: `S01E02` in the name is the safest; in a series folder `02`, `E02`, `1x02` and most other ways work too.
 - The apps contain the full guide as a **Help Center** (folder layout, naming, formats, sharing a library with someone). More
   detail: [`DOWNLOAD_GUIDE.md`](DOWNLOAD_GUIDE.md).
 
@@ -75,20 +116,26 @@ Streaming/
 
 DriveCinema reads Drive with Google's `drive.readonly` permission. Google treats that as a **restricted** scope, so
 the app isn't verified by Google, and you'll see a **"Google hasn't verified this app"** screen when you sign in:
-choose **Advanced → Go to DriveCinema** to continue. The phone and TV only ever read your Drive.
+choose **Advanced → Go to DriveCinema** to continue. The phone and TV can't change your files on Drive.
 
-The desktop's optional **Import to Drive** (uploads new videos from local folders) asks for one more permission, the
-full `drive` scope, and only when you turn it on. It is used to create show/season folders and upload new files; it
-never changes, moves or deletes anything already on Drive or on your computer. **Remove write access** on the import
-screen takes it back (you then sign in again).
+**Sync with my devices** asks for one small extra permission when you turn it on (`drive.appdata`): a hidden folder in
+your Drive that only DriveCinema can use, for your watch progress and lists.
 
-- **Ready-made downloads** (APK, `.deb`, `.msi`) use the developer's Google project. It is unverified, so Google allows
+The desktop's optional **Upload to Drive** (uploads new videos from local folders) asks for one more permission, the
+full `drive` scope, and only when you turn it on or first let the Naming helper change something on Drive. It is used
+to create film/show/season folders, upload new files, and rename or move episodes when you confirm their new names; it
+never deletes anything on Drive or on your computer. **Remove write access** in
+Library & playback takes it back (you then sign in again).
+
+- **Ready-made downloads** (APK, `.deb`, `.rpm`, `.msi`) use the developer's Google project. It is unverified, so Google allows
   **at most 100 users in total** on it. If sign-in says the limit is reached, build DriveCinema with your own keys
   (below): it takes about 15 minutes and then nothing depends on anyone else's project.
 
 ## 3. Install
 
-### Android phone
+Pre-releases are on the same [Releases](../../releases) page, marked **Pre-release**.
+
+### Android phone (Android 8 or newer)
 1. Download `DriveCinema-<version>.apk` from the [Releases](../../releases) page.
 2. Open it and allow installing from this source when Android asks.
 3. Open DriveCinema → **Sign in with Google** → it finds your `Streaming` folder.
@@ -112,9 +159,13 @@ sudo apt install ./drivecinema_<version>_amd64.deb
 VLC is required for playback. If it's missing, the app offers to install it.
 
 ### Linux desktop (Fedora)
-VLC comes from [RPM Fusion](https://rpmfusion.org/Configuration) (enable it first), then:
+Fedora's own VLC can't play HEVC, E-AC-3 or DTS, which most films use. Install VLC and RPM Fusion's full
+codecs (the app also offers an **Install codecs** button that does this):
 ```bash
-sudo dnf install vlc
+sudo dnf install vlc https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+```
+```bash
+sudo dnf swap ffmpeg-free ffmpeg --allowerasing
 ```
 ```bash
 sudo dnf install ./DriveCinema-<version>-x86_64.rpm
@@ -148,7 +199,8 @@ Building it yourself means using your own Google project and TMDB key, with no s
    - **Audience:** user type **External**, then **Publish app** (status **In production**). In *Testing* mode you
      have to sign in again every 7 days.
    - **Data access → Add or remove scopes:** add `https://www.googleapis.com/auth/drive.readonly`. For the desktop's
-     optional **Import to Drive**, also add `https://www.googleapis.com/auth/drive`. Leave the justification fields
+     optional **Upload to Drive**, also add `https://www.googleapis.com/auth/drive`, and for **Sync with my devices**
+     `https://www.googleapis.com/auth/drive.appdata`. Leave the justification fields
      empty; they are only for Google's verification.
    - You don't need Google's verification for yourself: you'll see "Google hasn't verified this app" once →
      **Advanced → Go to DriveCinema**.
@@ -202,6 +254,7 @@ Requirements: JDK 17 and the Android SDK (API 36); Android Studio brings both.
   ```bash
   sudo apt install ./desktop/build/compose/binaries/main/deb/*.deb
   ```
+  For Fedora: `./gradlew :desktop:packageRpm` (needs `rpm-build`).
   On Windows: `.\gradlew.bat :desktop:packageMsi`, then run the `.msi` from `desktop\build\compose\binaries\main\msi\`.
   The Desktop client ID and secret from `local.properties` are built into the package.
 - **Unit tests:**
@@ -216,7 +269,9 @@ The TV can also sign in without its own Google sign-in: choose **Pair with Phone
 - No DriveCinema server, no analytics, no ads.
 - Your Google sign-in token stays on your devices (Android Keystore; desktop: system keyring). Pairing a TV sends it
   to the TV over your local network, encrypted.
-- Requests go only to Google (sign-in, Drive) and TMDB (titles and years of your files, to find artwork).
+- Requests go to Google (sign-in, Drive), TMDB (titles and years of your files, to find artwork), and, while **Skip
+  Intro** is on, SkipDB and IntroDB (which episode is playing). With your own OpenSubtitles key, the desktop app also
+  sends OpenSubtitles the fingerprint of files it can't recognise, never their names.
 - Full privacy policy: [`PRIVACY.md`](PRIVACY.md).
 
 ## Licence and credits

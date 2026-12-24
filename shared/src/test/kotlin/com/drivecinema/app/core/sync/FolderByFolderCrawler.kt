@@ -1,5 +1,6 @@
 package com.drivecinema.app.core.sync
 
+import com.drivecinema.app.core.database.DriveFileInfo
 import com.drivecinema.app.core.metadata.MediaInfoFormat
 import com.drivecinema.app.core.database.entity.MediaItemEntity
 import com.drivecinema.app.core.database.entity.MediaType

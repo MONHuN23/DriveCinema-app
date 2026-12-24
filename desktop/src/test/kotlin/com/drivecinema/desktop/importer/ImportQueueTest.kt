@@ -9,6 +9,8 @@ import com.drivecinema.desktop.auth.GoogleOAuth
 import com.drivecinema.desktop.auth.OAuthTokenClient
 import com.drivecinema.desktop.library.DesktopDatabase
 import com.drivecinema.desktop.library.DesktopSettings
+import com.drivecinema.desktop.local.FolderKind
+import com.drivecinema.desktop.local.LibraryFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,7 @@ import okhttp3.mockwebserver.MockResponse
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -111,7 +114,7 @@ class ImportQueueTest {
     fun videosAlreadyInTheFolderAreSkippedAndNewOnesUploadOnce() = runBlocking {
         write(movies, "Old Film (1999).mkv")
         val queue = attached(queue())
-        assertNull(queue.setFolder(ImportFolderKind.MOVIES, movies))
+        assertNull(queue.setFolder(settings, ImportFolderKind.MOVIES, movies))
         assertEquals(ImportState.SKIPPED, entry("Old Film (1999).mkv").state)
 
         val dune = write(movies, "Dune (2021).mkv")
@@ -128,15 +131,31 @@ class ImportQueueTest {
         assertArrayEquals("the local file is unchanged", original, Files.readAllBytes(dune))
         assertTrue("nothing else queued", !queue.uploadNext())
 
-        queue.uploadAllSkipped().join()
+        queue.uploadExisting(settings, db, ImportFolderKind.SERIES)
+        assertTrue("only the asked folder's", !queue.uploadNext())
+        queue.uploadExisting(settings, db, ImportFolderKind.MOVIES)
         assertTrue(queue.uploadNext())
         assertEquals(2, drive.childrenOf("films").size)
     }
 
     @Test
+    fun theNamingHelpersFoldersAreCreatedAgainAfterOneWasDeletedOnDrive() = runBlocking {
+        val queue = attached(queue())
+        val paths = listOf("Season 01", "Season 02").map { listOf("Series", "Ted (2024)", it) }
+        val first = queue.createFolders(paths)
+        val show = drive.childrenOf("series").single()
+        assertEquals(listOf("Season 01", "Season 02"), drive.childrenOf(show.id).map { it.name })
+        assertEquals(drive.childrenOf(show.id).first().id, first)
+
+        drive.items.removeIf { it.id == first }
+        assertTrue(queue.createFolders(paths) != first)
+        assertEquals(2, drive.childrenOf(show.id).size)
+    }
+
+    @Test
     fun episodesGoIntoCreatedSeasonFoldersAndUnclearFilesWaitForReview() = runBlocking {
         val queue = attached(queue())
-        queue.setFolder(ImportFolderKind.SERIES, series)
+        queue.setFolder(settings, ImportFolderKind.SERIES, series)
         write(series, "Ted (2024)/Season 1/Ted.S01E01.mkv")
         write(series, "Ted (2024)/Extras/Making of.mkv")
         detect(queue)
@@ -160,7 +179,7 @@ class ImportQueueTest {
             chain.proceed(chain.request())
         }).build()
         val first = attached(queue(droppingSecondChunk, maxAttempts = 1))
-        first.setFolder(ImportFolderKind.MOVIES, movies)
+        first.setFolder(settings, ImportFolderKind.MOVIES, movies)
         val bytes = Random(3).nextBytes(chunk * 2 + 10)
         write(movies, "Heat (1995).mkv", bytes)
         detect(first)
@@ -181,7 +200,7 @@ class ImportQueueTest {
     @Test
     fun aFullDriveStopsTheQueueAndKeepsTheFileQueued() = runBlocking {
         val queue = attached(queue())
-        queue.setFolder(ImportFolderKind.MOVIES, movies)
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
         write(movies, "Dune (2021).mkv")
         detect(queue)
         drive.failures += "PUT /upload/session" to MockResponse().setResponseCode(403)
@@ -194,9 +213,72 @@ class ImportQueueTest {
     }
 
     @Test
+    fun aFileThatDoesNotFitWaitsWhileSmallerOnesGoOn() = runBlocking {
+        val queue = attached(queue())
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
+        write(movies, "A Big Film (2001).mkv", Random(1).nextBytes(chunk * 4))
+        detect(queue)
+        write(movies, "B Small Film (2002).mkv")
+        detect(queue)
+        drive.limitBytes = chunk * 10L
+        drive.usedBytes = chunk * 8L
+        assertTrue(queue.uploadNext())
+        assertEquals(ImportState.DONE, entry("B Small Film (2002).mkv").state)
+        val waiting = entry("A Big Film (2001).mkv")
+        assertEquals(ImportState.QUEUED, waiting.state)
+        assertEquals("Needs 1 MB, 1 MB free on Drive", waiting.message)
+
+        assertTrue(!queue.uploadNext())
+        val asked = drive.calls.count { it == "GET /drive/v3/about" }
+        assertTrue(!queue.uploadNext())
+        assertEquals("not asked every two seconds", asked, drive.calls.count { it == "GET /drive/v3/about" })
+
+        drive.usedBytes = 0
+        now += 6 * 60_000
+        assertTrue(queue.uploadNext())
+        assertEquals(ImportState.DONE, entry("A Big Film (2001).mkv").state)
+        assertNull(entry("A Big Film (2001).mkv").message)
+    }
+
+    @Test
+    fun aSharedDriveOrAnUnknownFreeSpaceStopsNothing() = runBlocking {
+        val queue = attached(queue())
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
+        drive.limitBytes = 1
+        drive.sharedDriveId = "team"
+        write(movies, "A (2001).mkv")
+        detect(queue)
+        assertTrue(queue.uploadNext())
+        drive.sharedDriveId = null
+        drive.failures += "GET /drive/v3/about" to MockResponse().setResponseCode(500)
+        write(movies, "B (2002).mkv")
+        detect(queue)
+        assertTrue(queue.uploadNext())
+        assertEquals(2, drive.childrenOf("films").size)
+    }
+
+    @Test
+    fun foldersAskedForOnThePhoneAreMadeOnceAndOnlyInTheLibrarysShape() = runBlocking {
+        assertNull("no library yet", queue().folderMaker())
+        assertNull("read-only", attached(queue(), tokens(scope = GoogleOAuth.DRIVE_READONLY_SCOPE)).folderMaker())
+        val make = attached(queue()).folderMaker()!!
+        val season = listOf("Series", "Ted (2024)", "Season 01")
+        assertNull(make(season))
+        assertNull(make(season))
+        assertEquals(listOf("Season 01"), drive.childrenOf(drive.childrenOf("series").single().id).map { it.name })
+        assertNull(make(listOf("Films", "Dune (2021)")))
+
+        assertNotNull(make(listOf("Backups", "Dune (2021)")))
+        assertNotNull(make(listOf("Films", "Dune: Part Two (2024)")))
+        assertEquals(1, drive.childrenOf("films").size)
+        drive.folder("Films", "lib")
+        assertTrue(make(listOf("Films", "Heat (1995)"))!!.contains("2 folders"))
+    }
+
+    @Test
     fun withoutWriteAccessNothingRuns() = runBlocking {
         val queue = attached(queue(), tokens(scope = GoogleOAuth.DRIVE_READONLY_SCOPE))
-        queue.setFolder(ImportFolderKind.MOVIES, movies)
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
         assertEquals(false, queue.status.value.hasWriteAccess)
         assertTrue(!queue.status.value.isRunning)
     }
@@ -204,7 +286,7 @@ class ImportQueueTest {
     @Test
     fun cancelledAndFinishedEntriesCanBeCleared() = runBlocking {
         val queue = attached(queue())
-        queue.setFolder(ImportFolderKind.MOVIES, movies)
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
         write(movies, "A (2001).mkv")
         write(movies, "B (2002).mkv")
         detect(queue)
@@ -212,9 +294,16 @@ class ImportQueueTest {
         while (queue.uploadNext()) Unit
         assertEquals(listOf("B (2002).mkv"), drive.childrenOf("films").map { it.name })
 
-        queue.clearFinished().join()
-        assertTrue(entries().isEmpty())
+        queue.clearFinished()
+        assertTrue(queue.entries.first().isEmpty())
         assertTrue("local files stay", Files.exists(movies.resolve("A (2001).mkv")))
+
+        // BUG-029: after a restart the cancelled one was taken for a new file.
+        queue.detach()
+        val restarted = attached(queue())
+        detect(restarted)
+        assertTrue(!restarted.uploadNext())
+        assertTrue(restarted.entries.first().isEmpty())
     }
 
     @Test
@@ -226,7 +315,7 @@ class ImportQueueTest {
             chain.proceed(chain.request())
         }).build()
         val queue = attached(queue(slow))
-        queue.setFolder(ImportFolderKind.MOVIES, movies)
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
         val bytes = Random(4).nextBytes(chunk * 8 + 10)
         write(movies, "Long Film (2001).mkv", bytes)
         detect(queue)
@@ -249,12 +338,58 @@ class ImportQueueTest {
     }
 
     @Test
-    fun foldersMustBeSeparateAndNeedALibrary() = runBlocking {
+    fun uploadingNeedsALibraryAndAConnectedFolder() = runBlocking {
         val unattached = queue()
-        assertEquals("Sign in and choose your Drive library first.", unattached.setFolder(ImportFolderKind.MOVIES, movies))
+        assertEquals("Sign in and choose your Drive library first.", unattached.setFolder(settings, ImportFolderKind.MOVIES, movies))
         val queue = attached(queue())
-        assertNull(queue.setFolder(ImportFolderKind.MOVIES, movies))
-        assertTrue(queue.setFolder(ImportFolderKind.SERIES, movies.resolve("sub").also { Files.createDirectories(it) })!!.contains("separate"))
-        assertEquals(movies.toString(), settings.importFolder(ImportFolderKind.MOVIES))
+        assertNull(queue.setFolder(settings, ImportFolderKind.MOVIES, movies))
+        assertTrue(settings.folders.value.single().upload)
+        assertEquals("That folder isn't connected.", queue.setFolder(settings, ImportFolderKind.SERIES, dir.toPath().resolve("gone")))
+        assertFalse(settings.folders.value.last().upload)
+    }
+
+    /** BUG-031: they failed one by one, and stayed failed when the drive was back. */
+    @Test
+    fun uploadsOfAnUnpluggedDriveWaitWhileOthersGoOn() = runBlocking {
+        val queue = attached(queue())
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
+        queue.setFolder(settings, ImportFolderKind.SERIES, series)
+        write(movies, "Dune (2021).mkv")
+        write(series, "Ted (2024)/Season 1/Ted.S01E01.mkv")
+        detect(queue)
+        val away = movies.resolveSibling("away")
+        Files.move(movies, away)
+        while (queue.uploadNext()) Unit
+        assertEquals(ImportState.QUEUED, entry("Dune (2021).mkv").state)
+        assertEquals(ImportState.DONE, entry("Ted.S01E01.mkv").state)
+
+        Files.move(away, movies)
+        assertTrue(queue.uploadNext())
+        assertEquals(ImportState.DONE, entry("Dune (2021).mkv").state)
+    }
+
+    @Test
+    fun aSingleFileThatIsGoneIsReported() = runBlocking {
+        val queue = attached(queue())
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
+        val file = write(movies, "Dune (2021).mkv")
+        detect(queue)
+        Files.delete(file)
+        queue.uploadNext()
+        assertEquals(ImportState.FAILED to "The file isn't there any more.", entry("Dune (2021).mkv").let { it.state to it.message })
+    }
+
+    @Test
+    fun onlyFoldersThatUploadAreQueuedAndSwitchingOffStopsTheirFiles() = runBlocking {
+        val queue = attached(queue())
+        settings.setFolders(listOf(LibraryFolder(series.toString(), FolderKind.SERIES, stream = true)))
+        queue.setFolder(settings, ImportFolderKind.MOVIES, movies)
+        write(series, "Ted (2024)/Season 1/Ted.S01E01.mkv")
+        write(movies, "Dune (2021).mkv")
+        detect(queue)
+        assertEquals(listOf("Dune (2021).mkv"), entries().map { it.fileName })
+        queue.setUpload(movies.toString(), on = false)
+        assertFalse(queue.uploadNext())
+        assertEquals(ImportState.SKIPPED, entry("Dune (2021).mkv").state)
     }
 }

@@ -1,10 +1,10 @@
 package com.drivecinema.app.ui.tv.home
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import android.graphics.BlurMaskFilter
+import android.graphics.Paint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -16,63 +16,207 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import coil.request.ImageRequest
 import com.drivecinema.app.theme.DcColors
-import com.drivecinema.app.ui.TmdbImages
-import com.drivecinema.app.ui.design.DcTokens
+import com.drivecinema.app.ui.design.DcFocusAnimationNode
+import com.drivecinema.app.ui.design.drawCardFocusFrame
+import com.drivecinema.app.ui.tv.TvArtwork
+
+/** An opening card's sizes: its [poster]'s width, then, once it has opened, the poster's and the whole card's with the info panel. */
+@Immutable
+class TvCardSize(val poster: Dp, val openPoster: Dp, val open: Dp) {
+    val height: Dp get() = TvPosterCardDefaults.posterHeight(poster)
+    val openHeight: Dp get() = TvPosterCardDefaults.posterHeight(openPoster)
+    val panel: Dp get() = open - openPoster
+    /** Of a film playing across the whole open card. */
+    val videoHeight: Dp get() = open * 9 / 16
+}
 
 object TvPosterCardDefaults {
     const val FocusedScale: Float = 1.06f
-    val CornerRadius: Dp = 8.dp
+    val CornerRadius: Dp = 14.dp
     val Width: Dp = 150.dp
+    /** Films, Series and My Lists. */
+    val Grid = TvCardSize(144.dp, 152.dp, 320.dp)
+    /** The rows on a film's page, and search. */
+    val Shelf = TvCardSize(120.dp, 127.dp, 300.dp)
+
+    /**
+     * What a focused card draws past its bounds, for the scroll it sits in: up to 11.8 dp above the Naming helper's
+     * card with its title. More than the controls' `DcFocusRoom` (BUG-007).
+     */
+    val FocusRoom: Dp = 12.dp
+
+    /** Between the rows of a card grid. */
+    val GridRowSpacing: Dp = 30.dp
+
+    fun posterHeight(width: Dp): Dp = width * 1.5f
 }
 
 /**
- * The focused card's ring (UI task ui/tv-browse-naming): white, with a small gap, outside the image, like Milestone P's
- * controls. It replaced the 3.5 dp blue border (decision D-P1), which was thin against the backdrop. Goes before the
- * image's clip, so the ring draws outside it.
+ * The card's focus (IMP-004 / IMP-005): the whole card grows by [TvPosterCardDefaults.FocusedScale] and its image, the
+ * top [imageHeight] of it, gets a flush 2 dp crisp white frame and a soft outer halo. Drawn in the draw phase like
+ * `dcFocusIndication`, so moving focus recomposes no card. Goes before the card's `clickable`.
  */
-private fun Modifier.cardFocusRing(isFocused: Boolean): Modifier = drawWithContent {
-    drawContent()
-    if (isFocused) {
-        val ring = DcTokens.Focus.RING_WIDTH.dp.toPx()
-        val outset = DcTokens.Focus.RING_GAP.dp.toPx() + ring / 2
-        drawRoundRect(
-            color = DcColors.Focus,
-            topLeft = Offset(-outset, -outset),
-            size = Size(size.width + 2 * outset, size.height + 2 * outset),
-            cornerRadius = CornerRadius(TvPosterCardDefaults.CornerRadius.toPx() + outset),
-            style = Stroke(ring)
-        )
+private data class TvCardFocusElement(
+    val interactionSource: InteractionSource,
+    val imageHeight: Dp,
+    val opened: (() -> Float)?
+) : ModifierNodeElement<TvCardFocusNode>() {
+    override fun create() = TvCardFocusNode(interactionSource, imageHeight, opened)
+
+    override fun update(node: TvCardFocusNode) {
+        node.update(interactionSource)
+        node.imageHeight = imageHeight
+        node.opened = opened
+        node.invalidateDraw()
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "tvCardFocus"
+        properties["imageHeight"] = imageHeight
+    }
+}
+
+private class TvCardFocusNode(
+    interactionSource: InteractionSource,
+    var imageHeight: Dp,
+    var opened: (() -> Float)?
+) : DcFocusAnimationNode(interactionSource) {
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var shadowBlur = 0f
+
+    override fun ContentDrawScope.draw() {
+        val open = opened?.invoke()
+        scale(1f + (TvPosterCardDefaults.FocusedScale - 1f) * focus * (1f - (open ?: 0f))) {
+            if (open != null && focus > 0f) drawShadow()
+            this@draw.drawContent()
+            // A card that opens has no title under it, and its height changes too.
+            drawCardFocusFrame(focus, if (open != null) size else Size(size.width, imageHeight.toPx()), TvPosterCardDefaults.CornerRadius.toPx())
+        }
+    }
+
+    /** The focused card's shadow, 14 dp down and 34 dp soft: drawn here, so it follows the opening card's width. */
+    private fun DrawScope.drawShadow() {
+        val blur = 34.dp.toPx() / 2f / 0.57735f // a CSS blur is twice its sigma; Android's radius is sigma / 0.57735
+        if (blur != shadowBlur) {
+            shadowBlur = blur
+            shadow.maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
+        }
+        shadow.color = Color.Black.copy(alpha = 0.55f * focus).toArgb()
+        val down = 14.dp.toPx()
+        val radius = TvPosterCardDefaults.CornerRadius.toPx()
+        drawContext.canvas.nativeCanvas.drawRoundRect(0f, down, size.width, size.height + down, radius, radius, shadow)
     }
 }
 
 /**
- * A poster card on the TV (Home, the A–Z grids, search). [showTitle] = false leaves the title off under the poster:
- * TV Home's spotlight names the focused card (a card without a poster still shows its title on the tile).
+ * The card's focus, clicks and [onFocusChange] on one focus target (BUG-009: `clickable` is focusable by itself).
+ * [onFocusChange] also runs when a focused card gets another [backdropPath], as a sync can give it one. [opened] is how
+ * far an opening card has opened, 0 to 1.
  */
+@Composable
+internal fun Modifier.tvCard(
+    interactionSource: MutableInteractionSource,
+    imageHeight: Dp,
+    backdropPath: String?,
+    onClick: () -> Unit,
+    onFocusChange: (Boolean, String?) -> Unit,
+    opened: (() -> Float)? = null
+): Modifier {
+    // A plain holder: nothing recomposes when it changes.
+    val focused = remember { booleanArrayOf(false) }
+    SideEffect {
+        if (focused[0]) onFocusChange(true, backdropPath)
+    }
+    return this
+        .onFocusChanged {
+            if (it.isFocused != focused[0]) {
+                focused[0] = it.isFocused
+                onFocusChange(it.isFocused, backdropPath)
+            }
+        }
+        .then(TvCardFocusElement(interactionSource, imageHeight, opened))
+        .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+}
+
+/** The title under a card, white and bold while focused. On its own, so a focus move recomposes this line only. */
+@Composable
+private fun TvCardTitle(title: String, interactionSource: InteractionSource) {
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    Text(
+        text = title,
+        color = if (isFocused) Color.White else DcColors.Text2,
+        fontSize = 14.sp,
+        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        style = LocalTextStyle.current.copy(shadow = TvAmbientBackdropDefaults.TitleShadow)
+    )
+}
+
+/** The card's artwork, or its title on a plain tile when it has none. */
+@Composable
+internal fun TvCardImage(title: String, request: ImageRequest?, titleLines: Int, description: String? = title, alignment: Alignment = Alignment.Center) {
+    if (request != null) {
+        AsyncImage(
+            model = request,
+            contentDescription = description,
+            contentScale = ContentScale.Crop,
+            alignment = alignment,
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(DcColors.Surface3, DcColors.Surface1))),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = titleLines,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+    }
+}
+
+/** A poster card with its title under it (the Naming helper). The browsing screens have [TvOpeningCard]. */
 @Composable
 fun TvPosterCard(
     title: String,
@@ -81,200 +225,31 @@ fun TvPosterCard(
     onClick: () -> Unit,
     onFocusChange: (Boolean, String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
-    width: Dp = TvPosterCardDefaults.Width,
-    showTitle: Boolean = true
+    width: Dp = TvPosterCardDefaults.Width
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) TvPosterCardDefaults.FocusedScale else 1.0f,
-        animationSpec = tween(durationMillis = 150),
-        label = "tv_card_scale"
-    )
-
-    // Synchronous, after every recomposition (isFocused is read below, so a focus change recomposes the card).
-    // Was a LaunchedEffect: a coroutine per focus change per card (Task M.1).
-    SideEffect {
-        onFocusChange(isFocused, backdropPath)
-    }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val imageHeight = TvPosterCardDefaults.posterHeight(width)
+    val request = remember(context, density, posterPath, width) { TvArtwork.poster(context, density, posterPath, width) }
 
     Column(
         modifier = modifier
             .width(width)
-            // Read in the draw phase: the scale animation no longer recomposes the card on every frame (Task M.1)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .focusable(interactionSource = interactionSource)
+            .tvCard(interactionSource, imageHeight, backdropPath, onClick, onFocusChange)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(width * 1.5f)
-                .cardFocusRing(isFocused)
+                .height(imageHeight)
                 .clip(RoundedCornerShape(TvPosterCardDefaults.CornerRadius))
                 .background(DcColors.Surface1)
         ) {
-            val fullUrl = TmdbImages.poster(posterPath)
-            if (fullUrl != null) {
-                AsyncImage(
-                    model = fullUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(listOf(DcColors.Surface3, DcColors.Surface1))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 3,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
+            TvCardImage(title, request, titleLines = 3)
         }
 
-        if (showTitle) {
-            Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = title,
-                color = if (isFocused) Color.White else DcColors.Text2,
-                fontSize = 14.sp,
-                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-/** A Continue Watching card: the wide image with its progress bar; [showText] adds the title and "S1E2 · 48 min left". */
-@Composable
-fun TvContinueWatchingCard(
-    title: String,
-    subtitle: String?,
-    posterPath: String?,
-    backdropPath: String?,
-    progressFraction: Float,
-    onClick: () -> Unit,
-    onFocusChange: (Boolean, String?) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier,
-    showText: Boolean = true
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) TvPosterCardDefaults.FocusedScale else 1.0f,
-        animationSpec = tween(durationMillis = 150),
-        label = "tv_continue_card_scale"
-    )
-
-    SideEffect {
-        onFocusChange(isFocused, backdropPath)
-    }
-
-    Column(
-        modifier = modifier
-            .width(220.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .focusable(interactionSource = interactionSource)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(124.dp)
-                .cardFocusRing(isFocused)
-                .clip(RoundedCornerShape(TvPosterCardDefaults.CornerRadius))
-                .background(DcColors.Surface1)
-        ) {
-            val fullUrl = TmdbImages.wideCard(backdropPath ?: posterPath)
-            if (fullUrl != null) {
-                AsyncImage(
-                    model = fullUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(listOf(DcColors.Surface3, DcColors.Surface1))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            // Progress bar
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { progressFraction.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .align(Alignment.BottomCenter),
-                color = DcColors.Brand,
-                trackColor = Color.DarkGray.copy(alpha = 0.5f)
-            )
-        }
-
-        if (showText) {
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = title,
-                color = if (isFocused) Color.White else DcColors.Text2,
-                fontSize = 14.sp,
-                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            if (!subtitle.isNullOrEmpty()) {
-                Text(
-                    text = subtitle,
-                    color = DcColors.Text3,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        TvCardTitle(title, interactionSource)
     }
 }

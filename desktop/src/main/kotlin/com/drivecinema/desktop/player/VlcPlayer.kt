@@ -25,6 +25,8 @@ import uk.co.caprica.vlcj.player.embedded.videosurface.callback.RenderCallback
 import uk.co.caprica.vlcj.player.embedded.videosurface.callback.format.RV32BufferFormat
 import com.drivecinema.app.core.metadata.MediaInfoFormat
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /** An audio track as offered in the player's track menu. */
 /** A track menu entry: [label] is the language, [detail] the line under it (P.8). */
@@ -101,9 +103,16 @@ object VlcAvailability {
  * libVLC player whose video frames are drawn by Compose (so controls can sit on top of the video).
  * vlcj rule: never call back into the player from its own event thread — use [MediaPlayer.submit].
  */
-class VlcPlayer : AutoCloseable {
+class VlcPlayer(
+    /** The most pixels a frame needs: the screen's, or fewer for a small picture. */
+    private val maxFrameSize: () -> Pair<Int, Int> = ::physicalScreenSize,
+    /** BUG-043: HDR files come as [hdrFrame] instead of [frame]. Off, they come as [frame] with washed-out colours. */
+    private val toneMapHdr: Boolean = false
+) : AutoCloseable {
 
     val frame = mutableStateOf<ImageBitmap?>(null)
+    /** Drawn through [HdrShader]; only one of this and [frame] is set. */
+    val hdrFrame = mutableStateOf<HdrFrame?>(null)
     val isPlaying = mutableStateOf(false)
     val isBuffering = mutableStateOf(true)
     val hasEnded = mutableStateOf(false)
@@ -131,6 +140,11 @@ class VlcPlayer : AutoCloseable {
     private var imageInfo: ImageInfo? = null
     private var pixels = ByteArray(0)
     private var rowBytes = 0
+
+    // The file's colours when it is HDR and can be tone-mapped, else null; read while VLC opens the file.
+    @Volatile private var colorProbe: CompletableFuture<VideoColor?>? = null
+    @Volatile private var hdrColor: VideoColor? = null
+    private var hdrPlanes: HdrPlanes? = null
 
     init {
         player.videoSurface().set(
@@ -184,18 +198,27 @@ class VlcPlayer : AutoCloseable {
         })
     }
 
-    /** Opens [url] and starts at [startMs] (VLC seeks before the first frame, no jump). */
-    fun open(url: String, startMs: Long) {
+    /**
+     * Opens [url] and starts at [startMs] (VLC seeks before the first frame, no jump). [options]: more of VLC's own,
+     * which win over the ones set here.
+     */
+    fun open(url: String, startMs: Long, vararg options: String) {
         hasEnded.value = false
         error.value = null
         isBuffering.value = true
         techReported = false
-        val options = buildList {
+        colorProbe = if (toneMapHdr) hdrColorOf(url) else null
+        val all = buildList {
             // A bigger network buffer rides out slow or uneven connections (e.g. a phone hotspot).
             add(":network-caching=$NETWORK_CACHING_MS")
             if (startMs > 0) add(":start-time=${startMs / 1000.0}")
+            addAll(options)
         }
-        player.media().play(url, *options.toTypedArray())
+        player.media().play(url, *all.toTypedArray())
+    }
+
+    private fun hdrColorOf(url: String): CompletableFuture<VideoColor?>? = VideoColorProbe.readerFor(url)?.let { read ->
+        CompletableFuture.supplyAsync { VideoColorProbe.probe(read)?.takeIf { it.hdr != null && HdrShader.isAvailable } }
     }
 
     fun togglePause() {
@@ -282,6 +305,8 @@ class VlcPlayer : AutoCloseable {
     companion object {
         private const val TAG = "VlcPlayer"
         const val NETWORK_CACHING_MS = 5_000
+        /** How long VLC's first frame may wait for the colour probe; after that the film is drawn as SDR. */
+        private const val PROBE_WAIT_MS = 3_000L
 
         /**
          * Screen size in real pixels. AWT reports scaled units on HiDPI displays (1920 px at 125 % = 1536), and
@@ -303,19 +328,34 @@ class VlcPlayer : AutoCloseable {
         runCatching { player.release() }
         runCatching { factory.release() }
         bitmaps.forEach { runCatching { it.close() } }
+        hdrPlanes?.close()
     }
 
     private inner class FormatCallback : BufferFormatCallback {
         override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
-            val (screenWidth, screenHeight) = physicalScreenSize()
-            val size = VideoBufferSize.fit(sourceWidth, sourceHeight, screenWidth, screenHeight)
+            val (maxWidth, maxHeight) = maxFrameSize()
+            val size = VideoBufferSize.fit(sourceWidth, sourceHeight, maxWidth, maxHeight)
             AppLog.i(TAG, "Video ${sourceWidth}x$sourceHeight, drawn at ${size.width}x${size.height}")
+            val color = runCatching { colorProbe?.get(PROBE_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+            hdrColor = color
+            if (color != null) return hdrFormat(size, color)
+            hdrFrame.value = null
             val info = ImageInfo(size.width, size.height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
             imageInfo = info
             rowBytes = size.width * 4
             pixels = ByteArray(rowBytes * size.height)
             bitmaps.forEach { it.allocPixels(info) }
             return RV32BufferFormat(size.width, size.height)
+        }
+
+        /** 10-bit 4:2:0 planes straight from the decoder (only scaled), so the shader gets the HDR values. */
+        private fun hdrFormat(size: VideoBufferSize, color: VideoColor): BufferFormat {
+            val planes = HdrPlanes(size.width / 2 * 2, size.height / 2 * 2)
+            hdrPlanes?.close()
+            hdrPlanes = planes
+            frame.value = null
+            AppLog.i(TAG, "HDR (${color.hdr}): tone-mapped to SDR, source peak ${HdrShader.peakNits(color).toInt()} nits")
+            return BufferFormat("I0AL", planes.width, planes.height, planes.pitches, planes.lines)
         }
 
         override fun newFormatSize(bufferWidth: Int, bufferHeight: Int, displayWidth: Int, displayHeight: Int) {}
@@ -333,6 +373,10 @@ class VlcPlayer : AutoCloseable {
             displayWidth: Int,
             displayHeight: Int
         ) {
+            hdrColor?.let { color ->
+                hdrPlanes?.frame(nativeBuffers, color)?.let { hdrFrame.value = it }
+                return
+            }
             val info = imageInfo ?: return
             val buffer = nativeBuffers[0]
             buffer.rewind()

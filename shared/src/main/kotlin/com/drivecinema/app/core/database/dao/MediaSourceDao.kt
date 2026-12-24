@@ -30,6 +30,9 @@ data class WatchHistoryRow(
     val lastWatchedAt: Long
 )
 
+/** A title's poster in one local folder (FEAT-030). */
+data class FolderPoster(val libraryRootId: String, val posterPath: String)
+
 /** Read side of the unified catalog: an item's sources and its progress aggregated across them. */
 @Dao
 interface MediaSourceDao {
@@ -129,6 +132,15 @@ interface MediaSourceDao {
     """)
     fun getAvailableSourcesForSeriesFlow(seriesId: String): Flow<List<MediaSourceEntity>>
 
+    /** The posters of what is in each local folder, a show's once (FEAT-030). */
+    @Query("""
+        SELECT s.libraryRootId AS libraryRootId, COALESCE(show.posterPath, m.posterPath) AS posterPath
+        FROM media_sources s INNER JOIN media_items m ON m.id = s.mediaItemId LEFT JOIN series show ON show.id = m.seriesId
+        WHERE s.kind = 'LOCAL' AND s.isAvailable = 1 AND s.libraryRootId IS NOT NULL AND COALESCE(show.posterPath, m.posterPath) IS NOT NULL
+        GROUP BY 1, 2 ORDER BY MIN(COALESCE(show.title, m.title))
+    """)
+    fun getFolderPostersFlow(): Flow<List<FolderPoster>>
+
     // ---- Local library indexing (Task C.4 phase 2) ----
 
     @Query("SELECT * FROM media_items WHERE type = 'MOVIE'")
@@ -169,8 +181,9 @@ interface MediaSourceDao {
     @Query("UPDATE media_items SET title = :title WHERE id = :id AND title != :title")
     suspend fun updateTitle(id: String, title: String)
 
-    @Query("UPDATE media_sources SET isAvailable = 0 WHERE kind = 'LOCAL' AND libraryRootId = :treeUri")
-    suspend fun markLocalTreeUnavailable(treeUri: String)
+    /** The same for a show the app made from a folder name. */
+    @Query("UPDATE series SET title = :title WHERE id = :id AND title != :title")
+    suspend fun updateSeriesTitle(id: String, title: String)
 
     @Query("UPDATE media_sources SET isAvailable = 0 WHERE kind = :kind AND libraryRootId = :treeUri")
     suspend fun markTreeUnavailable(kind: SourceKind, treeUri: String)

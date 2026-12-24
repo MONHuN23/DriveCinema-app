@@ -32,6 +32,7 @@ object SettingsLabels {
     const val CHECK_NOW = "Check now"
     const val PAIR_A_TV = "Pair a TV"
     const val SKIP_INTRO = "Skip intro"
+    const val PREVIEWS = "Previews"
     /** Milestone Q. */
     const val SYNC_WITH_MY_DEVICES = "Sync with my devices"
     /** Milestone D: the phone's Play on TV links, and the TV's. */

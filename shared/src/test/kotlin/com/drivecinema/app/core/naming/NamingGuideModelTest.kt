@@ -48,7 +48,7 @@ class NamingGuideModelTest {
     }
 
     @Test
-    fun pickingTheAnimeOnePieceGivesTheTaggedFolderAndClosedSeasons() = runBlocking {
+    fun pickingTheAnimeOnePieceGivesTheTaggedFolderAndItsFirstSeason() = runBlocking {
         val model = model()
         val results = model.searchFor("One Piece").seriesResults!!
         assertEquals(setOf(111110, 37854), results.map { it.metadata.tmdbId }.toSet())
@@ -61,17 +61,19 @@ class NamingGuideModelTest {
         assertEquals(true, picked.plan.folderFindsShow)
         assertEquals("specials last", listOf(1, 2, 3), picked.orderedSections.take(3).map { it.season })
         assertEquals(0, picked.orderedSections.last().season)
-        assertTrue("every season starts closed, nothing loaded", picked.sections.values.none { it.isOpen || it.table != null })
+        assertEquals("One Piece S01E01.mkv", model.awaitSeason(1).table!!.rows.first().fileName)
+        assertEquals("only the first season is asked for", 1, tmdb.paths.count { "/season/" in it })
+        assertEquals(1, (model.state.value.picked as NamingPick.Series).openSection?.season)
     }
 
     @Test
-    fun openingASeasonLoadsItOnceAndTheRunningNumbersChipReusesIt() = runBlocking {
+    fun showingASeasonLoadsItOnceAndTheRunningNumbersChipReusesIt() = runBlocking {
         val model = model()
         model.pickSeries(model.searchFor("One Piece").seriesResults!!.single { it.animated })
-        model.awaitSeries()
+        model.awaitSeason(1)
         val requestsBefore = tmdb.paths.size
 
-        model.toggleSeason(22)
+        model.openSeason(22)
         val season = model.awaitSeason(22)
         assertTrue(season.isOpen)
         assertEquals("One Piece S22E1086.mkv", season.table!!.rows.first().fileName)
@@ -91,14 +93,13 @@ class NamingGuideModelTest {
         }.let { (it.picked as NamingPick.Series).sections.getValue(22) }
         assertEquals("One Piece - 1086.mkv", running.table!!.rows.first().fileName)
         assertEquals("Season 01", running.table.rows.first().seasonFolder)
-        // Reading "Season 01/One Piece - 1086.mkv" back goes through the sync's matcher, which looks at season 1 first:
-        // that one season, nothing else.
-        assertEquals(listOf("/tv/37854/season/1"), tmdb.paths.drop(requestsBefore + 1))
+        assertEquals("season 1, which the sync's matcher reads, is there already", requestsBefore + 1, tmdb.paths.size)
 
-        model.toggleSeason(22)
-        val closed = (model.state.value.picked as NamingPick.Series).sections.getValue(22)
-        assertFalse(closed.isOpen)
-        assertEquals("closing keeps the loaded rows", running.table, closed.table)
+        model.openSeason(1)
+        val picked = model.state.value.picked as NamingPick.Series
+        assertEquals("one season at a time", listOf(1), picked.sections.values.filter { it.isOpen }.map { it.season })
+        assertEquals("the other one keeps its rows", running.table, picked.sections.getValue(22).table)
+        assertEquals(requestsBefore + 1, tmdb.paths.size)
     }
 
     @Test
@@ -109,7 +110,7 @@ class NamingGuideModelTest {
         assertTrue(picked.sections.getValue(2).arcOffered)
         assertFalse(picked.sections.getValue(1).arcOffered)
 
-        model.toggleSeason(2)
+        model.openSeason(2)
         assertEquals("Bleach (2004)", model.awaitSeason(2).table!!.seriesFolder)
         model.setLayout(2, NamingGuide.Layout.ARC_FOLDER)
         val arc = model.awaitState { s ->
@@ -145,6 +146,19 @@ class NamingGuideModelTest {
         assertEquals("Ted", model.state.value.query)
     }
 
+    /** BUG-038: the film stayed on the right after Series was pressed. */
+    @Test
+    fun switchingTheKindClosesThePickedTitle() = runBlocking {
+        val model = model()
+        model.setKind(NamingSearchKind.FILMS)
+        model.pickFilm(model.searchFor("Ted").filmResults!!.single { it.tmdbId == 72105 })
+        model.awaitState { (it.picked as? NamingPick.Film)?.isLoading == false }
+        model.setQuery("")
+        model.setKind(NamingSearchKind.SERIES)
+        assertNull(model.state.value.picked)
+        assertNull(model.state.value.seriesResults)
+    }
+
     @Test
     fun withoutTmdbNothingIsAsked() = runBlocking {
         val model = model(tmdbAvailable = false)
@@ -176,10 +190,6 @@ class NamingGuideModelTest {
 
         val preview = NamingGuide.seriesPreview(anime, results)
         assertEquals(NamingGuide.SeriesPreview("One Piece (Anime) (1999)", "Season 01", "One Piece S01E01.mkv"), preview)
-        assertEquals(
-            "Series/One Piece (Anime) (1999)/\n  Season 01/\n    One Piece S01E01.mkv",
-            NamingTexts.previewTree(preview)
-        )
         assertEquals("no request for a preview", requests, tmdb.paths.size)
 
         model.pickSeries(anime)
@@ -195,6 +205,38 @@ class NamingGuideModelTest {
         val plan = (model.awaitState { (it.picked as? NamingPick.Film)?.isLoading == false }.picked as NamingPick.Film).plan!!
         assertEquals(plan.fileName, NamingGuide.filmPreview(ted))
         assertEquals("Films/Ted (2012).mkv", NamingTexts.filmPath(NamingGuide.filmPreview(ted)))
+    }
+
+    // ---- The file type, the library's titles and the recent names (FEAT-011) ----
+
+    @Test
+    fun theFileTypeChangesEveryNameWithoutAskingTmdb() = runBlocking {
+        val model = model()
+        model.pickSeries(model.searchFor("One Piece").seriesResults!!.single { it.animated })
+        model.awaitSeason(1)
+        val requests = tmdb.paths.size
+        model.setExtension("mp4")
+        assertEquals("One Piece S01E01.mp4", (model.state.value.picked as NamingPick.Series).openSection!!.table!!.rows.first().fileName)
+        assertEquals(requests, tmdb.paths.size)
+
+        model.openSeason(22)
+        assertEquals("a season loaded later too", "One Piece S22E1086.mp4", model.awaitSeason(22).table!!.rows.first().fileName)
+    }
+
+    @Test
+    fun aLibraryTitleIsPickedWithoutTypingAndRemembered() = runBlocking {
+        val model = model()
+        model.pickFromLibrary(NamingLibraryTitle(NamingSearchKind.SERIES, 37854, "One Piece", 1999, null))
+        assertEquals("the folder name knows the other One Piece", "One Piece (Anime) (1999)", model.awaitSeries().plan!!.folderName)
+
+        model.pickFromLibrary(NamingLibraryTitle(NamingSearchKind.FILMS, 72105, "Ted", 2012, null))
+        model.awaitState { (it.picked as? NamingPick.Film)?.isLoading == false }
+        assertEquals(listOf("Films/Ted (2012).mkv", "Series/One Piece (Anime) (1999)/"), model.state.value.recent)
+        assertEquals(listOf("Ted (2012).mkv", "One Piece (Anime) (1999)"), model.state.value.recent.map(NamingTexts::nameOf))
+
+        model.startOver()
+        assertNull(model.state.value.picked)
+        assertNull(model.state.value.filmResults)
     }
 
     // ---- Search as you type ----

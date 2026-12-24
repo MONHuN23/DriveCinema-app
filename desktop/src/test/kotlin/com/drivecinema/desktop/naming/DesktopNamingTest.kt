@@ -16,17 +16,16 @@ import org.junit.Test
 class DesktopNamingTest {
 
     @Test
-    fun theNamingHelperIsASettingsPageInTheSideList() {
-        assertTrue(DesktopScreen.NamingHelper.isSettingsPage)
+    fun theNamingHelperOpensFromTheSettingsAndBackReturnsToThem() {
+        assertFalse(DesktopScreen.NamingHelper.isSettingsPage)
         assertEquals(DesktopScreen.NamingHelper, SettingsPage.NAMING_HELPER.screen)
         assertEquals("Naming helper", SettingsPage.NAMING_HELPER.label)
 
         val navigator = DesktopNavigator(DesktopScreen.Home)
-        navigator.openSettingsPage(DesktopScreen.LocalFolders)
+        navigator.openSettingsPage(DesktopScreen.Folders)
         navigator.openSettingsPage(DesktopScreen.NamingHelper)
-        assertEquals(listOf(DesktopScreen.Home, DesktopScreen.NamingHelper), navigator.backStack.value)
         assertTrue(navigator.back())
-        assertEquals(DesktopScreen.Home, navigator.current)
+        assertEquals(DesktopScreen.Folders, navigator.current)
     }
 
     @Test

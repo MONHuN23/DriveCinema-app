@@ -33,7 +33,8 @@ import com.drivecinema.app.ui.design.DcButtonKind
 import com.drivecinema.app.ui.design.DcTokens
 
 /**
- * The TV's "Pair with Phone" dialog: the code to type on the phone. Task P.7 moved it to Milestone P's design
+ * The signed-in TV's "Link a phone" dialog (Milestone D): the code to type on the phone. The sign-in screen shows its
+ * code itself ([TvSignInScreen]). Task P.7 moved it to Milestone P's design
  * (neutral code boxes, no blue); Cancel is a secondary button with the first focus and the white TV focus (D-P1).
  */
 @Composable
@@ -41,8 +42,7 @@ fun TvPairingDialog(
     pin: String,
     statusText: String,
     serverAddress: String? = null,
-    /** Milestone D: "Link a phone" when the TV is already signed in and only links for Play on TV. */
-    title: String = "Pair with Phone",
+    title: String,
     onDismissRequest: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }

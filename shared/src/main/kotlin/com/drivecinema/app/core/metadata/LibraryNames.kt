@@ -33,10 +33,13 @@ object LibraryNames {
     /** "Season 01"; specials are "Season 00" ("Specials" has no number and would be read as season 1). */
     fun seasonFolder(season: Int): String = "Season ${season.toString().padStart(2, '0')}"
 
-    /** "Breaking Bad S01E01.mkv"; the episode has at least two digits ("One Piece S22E1086.mkv"). */
-    fun episodeFile(seriesTitle: String, season: Int, episode: Int, extension: String): String =
+    /**
+     * "Breaking Bad S01E01.mkv"; the episode has at least two digits ("One Piece S22E1086.mkv"). A file with several
+     * episodes ends with its [lastEpisode]: "Breaking Bad S01E01-E02.mkv".
+     */
+    fun episodeFile(seriesTitle: String, season: Int, episode: Int, extension: String, lastEpisode: Int? = null): String =
         "${clean(seriesTitle)} S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}" +
-            ext(extension)
+            (lastEpisode?.let { "-E${it.toString().padStart(2, '0')}" } ?: "") + ext(extension)
 
     /** The fansub style: "One Piece - 1086.mkv", a running number. */
     fun fansubFile(seriesTitle: String, runningNumber: Int, extension: String): String =

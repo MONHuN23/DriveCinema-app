@@ -7,6 +7,10 @@ import com.drivecinema.app.core.host.HostProtocol
 import com.drivecinema.app.core.host.HostTreeSource
 import com.drivecinema.app.core.local.LocalLibraryCrawler
 import okhttp3.Request
+import com.drivecinema.app.core.database.entity.ImportQueueEntity
+import com.drivecinema.desktop.local.FolderKind
+import com.drivecinema.desktop.local.LibraryFolder
+import com.drivecinema.desktop.local.LibraryName
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -56,12 +60,10 @@ class MediaHostTest {
     private fun newHost() = MediaHost(
         dataDir = File(dir, "data"),
         settings = object : HostSettings {
-            override fun sharingEnabled() = sharing
-            override fun setSharingEnabled(enabled: Boolean) { sharing = enabled }
             override fun allowVpn() = vpn
             override fun setAllowVpn(allowed: Boolean) { vpn = allowed }
         },
-        sharedFolders = { listOf(library) },
+        folders = { listOf(LibraryFolder(library.toString(), stream = sharing)) },
         computerName = { "Test PC" },
         httpsPort = 0, pairingPort = 0, discoveryPort = 0
     )
@@ -73,7 +75,8 @@ class MediaHostTest {
     }
 
     private fun pair(): HostPairing {
-        host.setSharing(true)
+        sharing = true
+        host.foldersChanged()
         val pin = host.startPairing()!!
         return HostPairingClient.pair("127.0.0.1", pin, "Test phone", port = host.status.value.pairingPort!!)
     }
@@ -84,7 +87,8 @@ class MediaHostTest {
     fun nothingListensUntilSharingIsTurnedOn() {
         assertFalse(host.status.value.isSharing)
         assertNull(host.startPairing())
-        host.setSharing(true)
+        sharing = true
+        host.foldersChanged()
         assertTrue(host.status.value.isSharing)
         assertNotNull(host.status.value.port)
     }
@@ -125,7 +129,8 @@ class MediaHostTest {
         // A new app start: same host ID, same certificate, same file IDs, the device stays paired.
         host.close()
         host = newHost()
-        host.setSharing(true)
+        sharing = true
+        host.foldersChanged()
         val restarted = pairing.copy(httpsPort = host.status.value.port!!)
         api = connected(restarted)
         api.client.newCall(Request.Builder().url(api.fileUrl(fileId)!!).header("Range", "bytes=0-9").build()).execute().use {
@@ -186,5 +191,24 @@ class MediaHostTest {
         listOf("bytes=100-", "bytes=20-10", "bytes=0-1,5-6", "items=0-1", "bytes=abc", "bytes=-0").forEach {
             assertEquals(it, ByteRange.Unsatisfiable, ByteRange.parse(it, 100))
         }
+    }
+
+    /** FEAT-030: a paired phone reads downloads under their library names; what is inside a folder that doesn't stream stays here. */
+    @Test
+    fun aFolderOfDownloadsIsServedUnderItsLibraryNames() {
+        val downloads = Files.createDirectories(dir.toPath().resolve("Filmek"))
+        val release = Files.createDirectories(downloads.resolve("Dune.2021.2160p.UHD.BluRay-GRP")).resolve("Dune.2021.2160p.UHD.BluRay-GRP.mkv").also { Files.write(it, film) }
+        val private = Files.createDirectories(downloads.resolve("Private")).resolve("Heat (1995).mkv").also { Files.write(it, film) }
+        val key = ImportQueueEntity.keyOf(release.toString(), Files.size(release), Files.getLastModifiedTime(release).toMillis())
+        val listed = listOf(LibraryFolder(downloads.toString(), FolderKind.FILMS, stream = true), LibraryFolder(private.parent.toString(), FolderKind.FILMS))
+        val index = HostFileIndex({ listed }, { mapOf(key to LibraryName("Films", "Dune (2021).mkv")) }, ByteArray(32))
+        val films = index.children(index.roots().single().id)!!.single()
+        assertEquals("Films", films.name)
+        val served = index.children(films.id)!!.single()
+        assertEquals("Dune (2021).mkv", served.name)
+        assertEquals("the ID is the real file's, so progress stays", index.id(release), served.id)
+        assertEquals(release, index.file(served.id))
+        assertNull(index.file(index.id(private)))
+        assertNull(index.children(index.id(private.parent)))
     }
 }

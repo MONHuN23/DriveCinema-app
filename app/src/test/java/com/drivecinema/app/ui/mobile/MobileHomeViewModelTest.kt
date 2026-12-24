@@ -64,18 +64,22 @@ class MobileHomeViewModelTest {
         override suspend fun getAllSeries(): List<com.drivecinema.app.core.database.entity.SeriesEntity> = emptyList()
         override fun getEpisodesForSeriesFlow(seriesId: String): kotlinx.coroutines.flow.Flow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
         override suspend fun getEpisodesForSeries(seriesId: String): List<com.drivecinema.app.core.database.entity.MediaItemEntity> = emptyList()
-        override suspend fun getItemsInFolder(folderId: String): List<com.drivecinema.app.core.database.entity.MediaItemEntity> = emptyList()
-        override suspend fun markDeleted(id: String) {}
-        override suspend fun markFolderItemsDeleted(folderId: String) {}
         override suspend fun markSourcesUnavailable(kind: com.drivecinema.app.core.database.entity.SourceKind) {}
         override suspend fun insertSourcesIfAbsent(sources: List<com.drivecinema.app.core.database.entity.MediaSourceEntity>) {}
         override suspend fun markSourcesAvailable(sourceKeys: List<String>, libraryRootId: String?, seenAt: Long) {}
         override suspend fun getSourcesByKeys(sourceKeys: List<String>) = emptyList<com.drivecinema.app.core.database.entity.MediaSourceEntity>()
         override suspend fun refreshVisibilityFromSources() {}
         override fun getContinueWatchingFlow(): kotlinx.coroutines.flow.Flow<List<ContinueWatchingItem>> = kotlinx.coroutines.flow.flowOf(emptyList())
-        override fun searchMoviesFlow(query: String): kotlinx.coroutines.flow.Flow<List<com.drivecinema.app.core.database.entity.MediaItemEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
-        override fun searchSeriesFlow(query: String): kotlinx.coroutines.flow.Flow<List<com.drivecinema.app.core.database.entity.SeriesEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
         override suspend fun getUnenrichedSeries(): List<com.drivecinema.app.core.database.entity.SeriesEntity> = emptyList()
+        override suspend fun getUndescribedLocalEpisodes(): List<com.drivecinema.app.core.database.entity.MediaItemEntity> = emptyList()
+        override suspend fun getMoviesWithoutDetails() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+        override suspend fun getSeriesWithoutLanguage() = emptyList<com.drivecinema.app.core.database.dao.TitleWithoutDetails>()
+        override suspend fun setMovieDetails(id: String, tmdbId: Int, language: String?, countries: String?, runtimeSeconds: Int?, releaseDate: String?, collectionId: Int?) {}
+        override fun getCollectionsFlow() = kotlinx.coroutines.flow.flowOf(emptyList<com.drivecinema.app.core.database.entity.TmdbCollectionEntity>())
+        override suspend fun saveCollection(id: Int, name: String, posterPath: String?, backdropPath: String?) {}
+        override suspend fun getCollectionsWithoutOverview(atLeast: Int) = emptyList<Int>()
+        override suspend fun setCollectionOverview(id: Int, overview: String?, now: Long) {}
+        override suspend fun setSeriesOrigin(id: String, tmdbId: Int, language: String?, countries: String?) {}
     }
 
     private val testDispatcher = kotlinx.coroutines.test.StandardTestDispatcher()

@@ -65,7 +65,7 @@ class DatabaseDecouplingTest {
         progressDao.saveProgress(progress)
 
         // Mark media item deleted (soft delete in library)
-        mediaDao.markDeleted("drive_123")
+        mediaDao.insertMediaItem(media.copy(isDeleted = true))
 
         // Progress must still be intact and retrievable by driveFileId
         val savedProgress = progressDao.getProgress("drive_123")
